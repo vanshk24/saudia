@@ -181,10 +181,10 @@ export async function runAutomation(
     log(`\n══════════════════════════════════════════`);
     log(`📑 Tab ${i + 1} / ${total}${entry ? ` — PNR ${entry.pnr}` : ''}`);
 
-    // Bring the tab to the front so the user can see what's happening
+    // Bring the tab to the front and give Chrome time to un-throttle the background tab
     try {
       await tab.bringToFront();
-      await delay(100);
+      await delay(500);
     } catch (err) {
       log(`   ⚠️  bringToFront failed: ${err instanceof Error ? err.message : String(err)}`);
     }

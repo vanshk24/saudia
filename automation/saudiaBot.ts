@@ -119,11 +119,11 @@ async function closeAnyOpenModal(page: Page, log: LogFn): Promise<boolean> {
       } catch { /* give up */ }
     }
 
-    // ── Check 2: Any visible [role="dialog"] ─────────────────────────────
-    const count = await page.locator('[role="dialog"]').count();
+    // ── Check 2: Any visible [role="dialog"] or .mat-mdc-dialog-container ──
+    const count = await page.locator('[role="dialog"], .mat-mdc-dialog-container').count();
     if (count === 0) return false;
 
-    const allDlgs = await page.locator('[role="dialog"]').all();
+    const allDlgs = await page.locator('[role="dialog"], .mat-mdc-dialog-container').all();
     for (const dlg of allDlgs) {
       if (!(await dlg.isVisible().catch(() => false))) continue;
 
@@ -133,12 +133,13 @@ async function closeAnyOpenModal(page: Page, log: LogFn): Promise<boolean> {
       const closeBtn = page.getByLabel('Close', { exact: true });
       if (await closeBtn.isVisible({ timeout: 800 }).catch(() => false)) {
         await closeBtn.click();
-        await page.waitForTimeout(500);
-        const stillVisible = await page.locator('[role="dialog"]').isVisible({ timeout: 500 }).catch(() => false);
+        await page.waitForTimeout(300);
+        const stillVisible = await page.locator('[role="dialog"], .mat-mdc-dialog-container').isVisible({ timeout: 300 }).catch(() => false);
         if (!stillVisible) return true;
       }
 
       const strategies: Array<() => Promise<void>> = [
+        () => dlg.locator('.custom-overlay-close, button.close-button, button.mat-mdc-dialog-close').first().click({ timeout: 300 }),
         () => dlg.locator('a.close-icon').first().click({ timeout: 300 }),
         () => dlg.locator('button:has-text("close")').first().click({ timeout: 300 }),
         () => dlg.locator('button[aria-label*="close" i]').first().click({ timeout: 300 }),
@@ -485,7 +486,7 @@ export async function extractTabData(
 
     // ── PNR ──────────────────────────────────────────────────────────────────
     const pnr = await extractPnr(page, log, knownPnr);
-    log(`🔑 PNR: ${pnr || '(not found)'}`);
+    log(`🔑 PNR: ${pnr || '(will backfill from e-ticket)'}`);
 
     // ── Flights ───────────────────────────────────────────────────────────────
     const flights = await extractFlights(page, log);
@@ -510,6 +511,26 @@ export async function extractTabData(
 
 // ── PNR extraction ────────────────────────────────────────────────────────────
 
+/**
+ * Reads page body text safely via evaluate (instant) with a fast locator fallback.
+ * Capped at timeoutMs (default 2500ms) so it NEVER hangs for 30 seconds on throttled tabs.
+ */
+async function getSafeBodyText(page: Page, timeoutMs: number = 2500): Promise<string> {
+  try {
+    const text = await Promise.race([
+      page.evaluate(() => document.body?.innerText || ''),
+      new Promise<string>((_, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs)),
+    ]);
+    if (text) return text;
+  } catch { /* fallback */ }
+
+  try {
+    return await page.locator('body').innerText({ timeout: timeoutMs });
+  } catch {
+    return '';
+  }
+}
+
 /** A Saudia PNR / booking reference: 6 chars, at least one letter (rules out times/numbers) */
 const PNR_RE = /\b(?=[A-Z0-9]{6}\b)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{6}\b/;
 
@@ -523,17 +544,19 @@ async function extractPnr(page: Page, log: LogFn, knownPnr?: string): Promise<st
   // Whitespace between the label and value is flexible (newlines, colons, spaces),
   // and the value must contain a letter so we never grab a time like "121005".
   try {
-    const body = await page.locator('body').innerText({ timeout: 2000 });
-    const m = body.match(/Booking\s*reference\s*[:#]?\s*([A-Z0-9]{6})\b/i);
-    if (m && looksLikePnr(m[1].toUpperCase())) {
-      log('   PNR found in page body (Booking reference label)');
-      return m[1].toUpperCase();
-    }
-    // Also accept a "PNR" label variant.
-    const mp = body.match(/\bPNR\s*[:#]?\s*([A-Z0-9]{6})\b/i);
-    if (mp && looksLikePnr(mp[1].toUpperCase())) {
-      log('   PNR found in page body (PNR label)');
-      return mp[1].toUpperCase();
+    const body = await getSafeBodyText(page, 2000);
+    if (body) {
+      const m = body.match(/Booking\s*reference\s*[:#]?\s*([A-Z0-9]{6})\b/i);
+      if (m && looksLikePnr(m[1].toUpperCase())) {
+        log('   PNR found in page body (Booking reference label)');
+        return m[1].toUpperCase();
+      }
+      // Also accept a "PNR" label variant.
+      const mp = body.match(/\bPNR\s*[:#]?\s*([A-Z0-9]{6})\b/i);
+      if (mp && looksLikePnr(mp[1].toUpperCase())) {
+        log('   PNR found in page body (PNR label)');
+        return mp[1].toUpperCase();
+      }
     }
   } catch { /* continue */ }
 
@@ -543,7 +566,7 @@ async function extractPnr(page: Page, log: LogFn, knownPnr?: string): Promise<st
   try {
     const label = page.getByText(/booking\s*reference/i).first();
     for (const xp of ['xpath=..', 'xpath=../..', 'xpath=../../..']) {
-      const text = await label.locator(xp).first().innerText({ timeout: 800 }).catch(() => '');
+      const text = await label.locator(xp).first().innerText({ timeout: 600 }).catch(() => '');
       const m = text.match(PNR_RE);
       if (m && looksLikePnr(m[0].toUpperCase())) {
         log('   PNR found via Booking reference label DOM');
@@ -559,14 +582,27 @@ async function extractPnr(page: Page, log: LogFn, knownPnr?: string): Promise<st
     return urlMatch[1].toUpperCase();
   }
 
-  // Strategy 4: fall back to the PNR we typed into the Manage form. The booking
+  // Strategy 4: DOM search for booking code in data attributes or innerHTML
+  try {
+    const htmlPnr = await page.evaluate(() => {
+      const html = document.body?.innerHTML || '';
+      const m = html.match(/(?:bookingReference|recordLocator|pnr)["':\s=]+([A-Z0-9]{6})\b/i);
+      return m ? m[1].toUpperCase() : '';
+    });
+    if (htmlPnr && looksLikePnr(htmlPnr)) {
+      log('   PNR found in page state/HTML');
+      return htmlPnr;
+    }
+  } catch { /* continue */ }
+
+  // Strategy 5: fall back to the PNR we typed into the Manage form. The booking
   // that loaded on this tab IS that PNR, so this is reliable when scraping fails.
   if (knownPnr && looksLikePnr(knownPnr.toUpperCase())) {
     log('   PNR not scraped — using the booking reference entered into the form');
     return knownPnr.toUpperCase();
   }
 
-  log('   ⚠️  PNR not found');
+  log('   ⚠️  PNR not found in header — will recover from e-ticket');
   return '';
 }
 
@@ -576,7 +612,7 @@ async function extractFlights(page: Page, log: LogFn): Promise<FlightLeg[]> {
   const legs: FlightLeg[] = [];
 
   try {
-    const body = await page.locator('body').innerText();
+    const body = await getSafeBodyText(page, 2500);
     const lines = body.split('\n');
 
     // ── Strategy 1: "Flight N·Day, DD Month" blocks ─────────────────────
@@ -776,7 +812,7 @@ async function readModalAirportCodes(page: Page, log: LogFn): Promise<string[]> 
   const collect = async (): Promise<string[]> => {
     let text = '';
     try { text = await dlg.innerText({ timeout: 1500 }); }
-    catch { text = await page.locator('body').innerText().catch(() => ''); }
+    catch { text = await getSafeBodyText(page, 1500); }
 
     const codes: string[] = [];
     // Every airport row is "... , XXX" (comma then 3-letter code) — this holds
@@ -858,16 +894,23 @@ async function closeFlightDetailsModal(page: Page, log: LogFn): Promise<void> {
  * Saudia pages sometimes use aria-expanded, sometimes Material Icons font text.
  */
 async function findExpandButtons(page: Page, log: LogFn): Promise<Locator[]> {
+  const safeExclude = ':not(:has-text("Edit")):not(:has-text("Update")):not(.edit-ffp):not([aria-label*="edit" i]):not([aria-label*="update" i])';
+  // Scope search strictly to the passengers section so navbar menu triggers (e.g. Explore, Plan) are never matched
+  const container = page.locator('mat-expansion-panel, .passenger-list, section.booking-confirmationMMB-parent, #passengers');
+  const count = await container.count().catch(() => 0);
+  const root = count > 0 ? container : page.locator('body');
+
   const strategies: { sel: string; label: string }[] = [
-    { sel: 'button[aria-expanded]',               label: 'aria-expanded'          },
-    { sel: 'button:has-text("expand_more")',       label: 'expand_more icon text'  },
-    { sel: 'button:has-text("keyboard_arrow_down")',label: 'keyboard_arrow_down'  },
-    { sel: 'button:has-text("chevron_down")',      label: 'chevron_down'           },
+    { sel: `mat-expansion-panel-header.passenger-list`,            label: 'mat-expansion-panel-header' },
+    { sel: `.mat-expansion-indicator`,                             label: 'mat-expansion-indicator'   },
+    { sel: `button:has-text("expand_more")${safeExclude}`,        label: 'expand_more icon text'      },
+    { sel: `button:has-text("keyboard_arrow_down")${safeExclude}`,label: 'keyboard_arrow_down'      },
+    { sel: `button:has-text("chevron_down")${safeExclude}`,       label: 'chevron_down'               },
   ];
 
   for (const { sel, label } of strategies) {
     try {
-      const btns = await page.locator(sel).all();
+      const btns = await root.locator(sel).all();
       if (btns.length > 0) {
         log(`   Expand button strategy: "${label}" → ${btns.length} found`);
         return btns;
@@ -884,8 +927,10 @@ async function findExpandButtons(page: Page, log: LogFn): Promise<Locator[]> {
  */
 async function getPassengerNamesFromBody(page: Page, log: LogFn): Promise<string[]> {
   try {
-    const body = await page.locator('body').innerText();
     const names: string[] = [];
+
+    // Navigation and UI words that must never be treated as passenger names
+    const BLOCKED_NAME_RE = /^(?:Explore|Plan|Book|Manage|Experience|Loyalty|Support|Saudia|Flight|Flights|Passenger|Passengers|Departing|Returning|Booking|Personal|Missing|Seat)$/i;
 
     // Garbage prefixes that can bleed into name matches
     const GARBAGE_RE = /^(?:View\s+extras|Add\s+frequent\s+flyer(?:\s+number)?|airline_seat[_a-z]*|add_circle|done_all|description|luggage|chevron_right|info)\s*/i;
@@ -893,34 +938,50 @@ async function getPassengerNamesFromBody(page: Page, log: LogFn): Promise<string
     const addName = (n: string) => {
       // Strip any garbage prefix that got captured
       let name = n.replace(GARBAGE_RE, '').trim();
-      // Strip "Edit\n", "number\n", "Update\n" line prefixes that bleed
+      // Strip "Edit\n", "number\n", "Update\n", "Child\n", "Adult\n", etc. line prefixes that bleed
       // from adjacent UI elements across line boundaries
-      name = name.replace(/^(?:Edit|number|Update)\s*[\n\r]+\s*/i, '');
+      name = name.replace(/^(?:Edit|number|Update|Child|Adult|Infant|OFW)\s*[\n\r]+\s*/i, '');
       // Strip leading newlines / whitespace
       name = name.replace(/^[\n\r\s]+/, '').trim();
-      if (name && name.length > 2 && !names.some(x => x.toLowerCase() === name.toLowerCase())) {
+      if (
+        name &&
+        name.length > 2 &&
+        !BLOCKED_NAME_RE.test(name) &&
+        !names.some(x => x.toLowerCase() === name.toLowerCase())
+      ) {
         names.push(name);
       }
     };
 
-    // Pass 1: names WITH title — "Ms. Manal Alhazani · Adult" / "Mstr. Yaseen · Child"
-    // The (?<![A-Za-z]) guard requires a non-letter (start/space/newline) before
-    // the title so a title that is merely the TAIL of a longer word does not
-    // match — e.g. "Hindabdulazizms Abdulkarim" must not yield "ms Abdulkarim".
+    // Primary: Read names directly from the DOM (h2.passenger-name or .passenger-name)
+    try {
+      const domNames: string[] = await page.evaluate(() => {
+        const els = Array.from(document.querySelectorAll('h2.passenger-name, .passenger-name:not(.passenger-type-label)'));
+        return els.map(el => ((el as HTMLElement).innerText || el.textContent || '').trim()).filter(n => n.length > 2);
+      });
+      for (const dn of domNames) addName(dn);
+    } catch { /* fall through to body text scan */ }
+
+    const body = await getSafeBodyText(page, 2500);
+
+    // Passenger category labels used on Saudia booking pages:
+    // e.g. "· Adult", "· Adult with Infant", "· Child", "· Infant", "· Overseas Filipino Worker", "· Overseas Fillipino Workers" (both single and double 'l' on Saudia), "· OFW"
+    const PASSENGER_TYPE_PATTERN =
+      '(?:Adult(?:\\s+with\\s+Infant)?|Child|Infant|(?:Overseas\\s+Fi[l]{1,2}ipino\\s+Worker(?:s)?|OFW)(?:\\s*\\([A-Za-z\\s]+\\))?)';
+
+    // Pass 1: names WITH title — "Ms. Manal Alhazani · Adult" / "Mr. Eric Payumo . Overseas Fillipino Workers"
     const re1 = new RegExp(
-      `(?<![A-Za-z])((?:${TITLE_PATTERN})\\.?\\s+[\\w][\\w\\s\\-']+?)\\s*[·.\\u00B7]\\s*(?:Adult(?:\\s+with\\s+Infant)?|Child|Infant)`,
+      `(?<![A-Za-z])((?:${TITLE_PATTERN})\\.?\\s+[\\w][\\w\\s\\-']+?)\\s*[·.\\u00B7•\\n]+\\s*${PASSENGER_TYPE_PATTERN}`,
       'gi'
     );
     let m: RegExpExecArray | null;
     while ((m = re1.exec(body)) !== null) addName(m[1]);
 
-    // Pass 2: names WITHOUT title — "Muhammad Nabhan · Adult"
-    // Only match lines that start with a capital letter followed by at least
-    // one more word, ending at the · Adult/Child/Infant marker.
-    // The tail word token uses * (not +) so a single-letter middle initial counts
-    // as a word — "Sultan Abdullah A Alkhawlani · Child" otherwise fails on the lone
-    // "A" and the whole untitled child passenger gets dropped from the count.
-    const re2 = /^([A-Z][a-zA-Z]+(?:\s+[A-Za-z][a-zA-Z\-']*)+)\s*[·.\u00B7]\s*(?:Adult(?:\s+with\s+Infant)?|Child|Infant)/gmi;
+    // Pass 2: names WITHOUT title — "Muhammad Nabhan · Adult" / "Eric Payumo . Overseas Fillipino Workers"
+    const re2 = new RegExp(
+      `^([A-Z][a-zA-Z]+(?:\\s+[A-Za-z][a-zA-Z\\-']*)+)\\s*[·.\\u00B7•\\n]+\\s*${PASSENGER_TYPE_PATTERN}`,
+      'gmi'
+    );
     while ((m = re2.exec(body)) !== null) addName(m[1]);
 
     // Dedup safety net: drop any name that is the trailing fragment of a longer
@@ -976,8 +1037,8 @@ async function extractAllPassengers(
   log(`   Passenger count: ${count}`);
 
   if (count === 0) {
-    log('   ⚠️  No passengers found — dumping first 2000 chars for diagnosis');
-    const snippet = (await page.locator('body').innerText().catch(() => '')).slice(0, 2000);
+    log('   ⚠️  No passengers found — dumping first 500 chars for diagnosis');
+    const snippet = (await getSafeBodyText(page, 1500)).slice(0, 500);
     log(snippet);
     return [];
   }
@@ -1022,17 +1083,14 @@ async function extractAllPassengers(
         log(`   Card text preview: "${cardSnippet}"`);
       } catch { /* non-fatal */ }
 
-      // ── STEP B2: Click ▼ within this card to reveal e-ticket section ────────
-      // Name click (Step A) opens the card header; ▼ reveals the deeper content
-      // (flights, "View E-ticket & receipts").  Card-scoped click = no index drift.
-      await clickExpandButton(card, page, i, log);
-
-      // Verify the card actually expanded by confirming the e-ticket section is
-      // now visible. The ▼ chevron click can silently fail on cards whose header
-      // has no inline "· Edit" (passport already complete), leaving passport AND
-      // ticket unreadable. ensureCardExpanded recovers by clicking the name /
-      // "· Adult" / chevron — any of which toggles the card open.
-      await ensureCardExpanded(page, card, name, i, log);
+      // ── STEP B2: Ensure card is expanded to reveal e-ticket section ────────
+      // Name click (Step A) opens the card on Saudia. If "View E-ticket & receipts"
+      // is already visible, do NOT click anything to avoid toggling it shut!
+      const eLink = card.getByText('View E-ticket & receipts').first();
+      const alreadyOpen = await eLink.isVisible({ timeout: 250 }).catch(() => false);
+      if (!alreadyOpen) {
+        await ensureCardExpanded(page, card, name, i, log);
+      }
 
       // ── STEP C: Extract all data ────────────────────────────────────────────
       let fullName      = await extractFullName(card, log);
@@ -1107,64 +1165,74 @@ async function extractAllPassengers(
  * Clicks a passenger's name text to open their accordion card.
  * The Saudia page uses a single-open accordion: clicking any name
  * auto-closes the previous card and opens the clicked one.
- * This avoids all index-drift issues with the ▼ button approach.
+ * NEVER clicks parent/grandparent elements, as that can hit Edit or Update buttons!
  */
 async function clickPassengerCardOpen(page: Page, name: string, log: LogFn): Promise<void> {
-  // Helper: check if the card is expanded (has visible e-ticket link or Personal details Edit)
+  // Helper: check if the card is expanded (shows "View E-ticket & receipts" or flight info)
+  // NEVER check 'Personal details' or 'Missing Details' — those exist even when collapsed!
   const isCardOpen = async (): Promise<boolean> => {
     try {
       const card = await getCardByPassengerName(page, name, log);
-      const text = await card.innerText({ timeout: 500 }).catch(() => '');
-      // An expanded card shows "View E-ticket & receipts" or the ▼ section content
-      return text.includes('View E-ticket') || text.includes('Personal details') || text.includes('Missing Details');
+      const eLink = card.locator('button.passenger-view-etickets, button:has-text("View E-ticket & receipts")').first();
+      if (await eLink.isVisible({ timeout: 200 }).catch(() => false)) return true;
+      const header = card.locator('mat-expansion-panel-header').first();
+      if (await header.evaluate((el: HTMLElement) => el.classList.contains('mat-expanded')).catch(() => false)) return true;
+      const text = await card.innerText({ timeout: 300 }).catch(() => '');
+      return text.includes('View E-ticket') || text.includes('Departing') || text.includes('Returning');
     } catch { return false; }
   };
 
-  const clickStrategies: Array<() => Promise<void>> = [
-    // Click directly on the name text
-    async () => {
-      const el = page.getByText(name, { exact: false }).first();
-      await el.waitFor({ state: 'visible', timeout: 1000 });
-      await el.click({ timeout: 1000 });
-    },
-    // Click parent element (name is usually inside a <span> inside a clickable <div>)
-    async () => {
-      const el = page.getByText(name, { exact: false }).first();
-      await el.locator('xpath=..').click({ timeout: 1000 });
-    },
-    // Click grandparent
-    async () => {
-      const el = page.getByText(name, { exact: false }).first();
-      await el.locator('xpath=../..').click({ timeout: 1000 });
-    },
-  ];
-
-  for (const fn of clickStrategies) {
-    try {
-      await fn();
-      log(`   ▼ Name clicked: "${name}"`);
-      await delay(100);
-
-      // Verify the card is actually OPEN after clicking.
-      // The accordion is a toggle — if the card was already open, clicking
-      // the name CLOSED it.  Detect this and click again to reopen.
-      const open = await isCardOpen();
-      if (!open) {
-        log('   ⚠️  Card closed after click (was already open) — clicking again to reopen');
-        await fn();
-        await delay(100);
-      }
-      return;
-    } catch { /* try next */ }
+  // If card is already open, do NOT click to prevent toggling it shut!
+  if (await isCardOpen()) {
+    log(`   Card for "${name}" is already open`);
+    return;
   }
 
-  // Final fallback: ▼ expand button scoped to the card containing this name
-  log(`   ⚠️  Name click failed — trying expand button fallback`);
+  // 1. Angular Material expansion panel header / indicator toggle
   try {
     const card = await getCardByPassengerName(page, name, log);
-    await card.locator('button[aria-expanded], button:has-text("expand_more"), button:has-text("keyboard_arrow_down")').first().click({ timeout: 1000 });
-    log('   ▼ Card opened via expand button fallback');
-    await delay(100);
+    const header = card.locator('mat-expansion-panel-header').first();
+    if (await header.count().catch(() => 0) > 0) {
+      const ind = header.locator('.mat-expansion-indicator').first();
+      if (await ind.isVisible({ timeout: 300 }).catch(() => false)) {
+        await ind.click({ timeout: 800 });
+        log(`   ▼ Panel expanded via indicator for "${name}"`);
+      } else {
+        await header.evaluate((el: HTMLElement) => el.click());
+        log(`   ▼ Panel expanded via header toggle for "${name}"`);
+      }
+      await delay(200);
+      if (await isCardOpen()) return;
+    }
+  } catch { /* try name click */ }
+
+  // 2. Click directly on the passenger name element ONLY
+  // (NEVER click parent or grandparent elements which contain Edit and Update buttons)
+  try {
+    const el = page.locator('h2.passenger-name, .passenger-name:not(.passenger-type-label)').filter({ hasText: name }).first();
+    if (await el.isVisible({ timeout: 500 }).catch(() => false)) {
+      await el.click({ timeout: 1000 });
+      log(`   ▼ Name clicked: "${name}"`);
+      await delay(200);
+      if (await isCardOpen()) return;
+    }
+  } catch { /* try chevron */ }
+
+  // 3. Fallback: chevron scoped to this card — STRICTLY EXCLUDE Edit, Update, and Alfursan!
+  try {
+    const card = await getCardByPassengerName(page, name, log);
+    const safeChevron = card.locator(
+      'button[aria-expanded]:not(:has-text("Edit")):not(:has-text("Update")):not(.edit-ffp):not([aria-label*="edit" i]):not([aria-label*="update" i]), ' +
+      'button:has-text("expand_more"):not(:has-text("Edit")):not(:has-text("Update")), ' +
+      'button:has-text("keyboard_arrow_down"):not(:has-text("Edit")):not(:has-text("Update")), ' +
+      'button:has-text("chevron_down"):not(:has-text("Edit")):not(:has-text("Update")), ' +
+      'mat-icon:has-text("expand_more"), mat-icon:has-text("keyboard_arrow_down")'
+    ).first();
+    if (await safeChevron.isVisible({ timeout: 400 }).catch(() => false)) {
+      await safeChevron.click({ timeout: 800 });
+      log('   ▼ Card opened via chevron fallback');
+      await delay(200);
+    }
   } catch (err) {
     log(`   ⚠️  All card-open strategies failed for "${name}": ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -1174,10 +1242,7 @@ async function clickPassengerCardOpen(page: Page, name: string, log: LogFn): Pro
 
 /**
  * Clicks the ▼ button for this passenger's card.
- * IMPORTANT: card-scoped strategies run FIRST.
- * Page-level index strategies are unreliable because after pax[0]'s button is
- * clicked it changes state (expand_more → expand_less), shrinking the index-0
- * list and causing pax[1] to resolve to pax[2]'s button, etc.
+ * STRICTLY EXCLUDES Edit and Update buttons to prevent accidental modal popups!
  */
 async function clickExpandButton(
   card:  Locator,
@@ -1185,34 +1250,35 @@ async function clickExpandButton(
   index: number,
   log:   LogFn
 ): Promise<void> {
-  // Bring the card into view first — an off-screen chevron can fail to click.
-  await card.scrollIntoViewIfNeeded({ timeout: 800 }).catch(() => {});
+  await card.scrollIntoViewIfNeeded({ timeout: 600 }).catch(() => {});
+
+  const safeChevronSel =
+    'button[aria-expanded]:not(:has-text("Edit")):not(:has-text("Update")):not(.edit-ffp):not([aria-label*="edit" i]):not([aria-label*="update" i]), ' +
+    'button:has-text("expand_more"):not(:has-text("Edit")):not(:has-text("Update")), ' +
+    'button:has-text("keyboard_arrow_down"):not(:has-text("Edit")):not(:has-text("Update")), ' +
+    'button:has-text("chevron_down"):not(:has-text("Edit")):not(:has-text("Update")), ' +
+    'mat-icon:has-text("expand_more"), mat-icon:has-text("keyboard_arrow_down")';
 
   const strategies: Array<() => Promise<void>> = [
-    // ── Card-scoped (most reliable — unaffected by other cards' state) ──────
-    () => card.locator('button[aria-expanded="false"]').first().click({ timeout: 400 }),
-    () => card.locator('button[aria-expanded]').first().click({ timeout: 400 }),
-    () => card.locator('button:has-text("expand_more")').first().click({ timeout: 400 }),
-    () => card.locator('button:has-text("keyboard_arrow_down")').first().click({ timeout: 400 }),
-    () => card.locator('button').last().click({ timeout: 400 }),
-    // ── JS-dispatched click (works when an overlay intercepts a real click) ──
     async () => {
-      const btn = card.locator('button[aria-expanded], button:has-text("expand_more"), button:has-text("keyboard_arrow_down")').first();
+      const ind = card.locator('mat-expansion-panel-header .mat-expansion-indicator').first();
+      if (await ind.isVisible({ timeout: 300 }).catch(() => false)) {
+        await ind.click({ timeout: 400 });
+        return;
+      }
+      const header = card.locator('mat-expansion-panel-header').first();
+      if (await header.count().catch(() => 0) > 0) {
+        await header.evaluate((el: HTMLElement) => el.click());
+      }
+    },
+    () => card.locator(`button[aria-expanded="false"]:not(:has-text("Edit")):not(:has-text("Update")):not(.edit-ffp):not([aria-label*="edit" i]):not([aria-label*="update" i])`).first().click({ timeout: 400 }),
+    () => card.locator(safeChevronSel).first().click({ timeout: 400 }),
+    async () => {
+      const btn = card.locator(safeChevronSel).first();
       await btn.evaluate((el: HTMLElement) => el.click());
     },
-    // ── Page-level by index (fallback only) ──────────────────────────────────
     async () => {
-      const btns = await page.locator('button[aria-expanded]').all();
-      if (!btns[index]) throw new Error('not found');
-      await btns[index].click({ timeout: 400 });
-    },
-    async () => {
-      const btns = await page.locator('button:has-text("expand_more")').all();
-      if (!btns[index]) throw new Error('not found');
-      await btns[index].click({ timeout: 400 });
-    },
-    async () => {
-      const btns = await page.locator('button:has-text("keyboard_arrow_down")').all();
+      const btns = await page.locator(safeChevronSel).all();
       if (!btns[index]) throw new Error('not found');
       await btns[index].click({ timeout: 400 });
     },
@@ -1232,14 +1298,8 @@ async function clickExpandButton(
 
 /**
  * Guarantees a passenger's card is expanded so the deeper section ("View
- * E-ticket & receipts", Personal details Edit/Update) is visible. Success is
- * confirmed by the e-ticket link actually appearing — not merely "a click did
- * not throw" — because the ▼ chevron click silently fails on some cards.
- *
- * If still collapsed it toggles the accordion using the targets the user
- * confirmed all reopen the card: the circular ▼ chevron, the passenger NAME, and
- * the "· Adult/Child/Infant" label. Clicking the name twice handles the case
- * where the first click happened to toggle an already-open card shut.
+ * E-ticket & receipts") is visible.
+ * Never clicks Edit, Update, or "Adult" text (which could accidentally hit Edit).
  */
 async function ensureCardExpanded(
   page:  Page,
@@ -1248,43 +1308,62 @@ async function ensureCardExpanded(
   index: number,
   log:   LogFn
 ): Promise<boolean> {
-  // Single-open accordion → there is at most one visible e-ticket link on the page.
+  // Single-open accordion → check if "View E-ticket & receipts" is visible in this card or page.
   const linkVisibleNow = async (): Promise<boolean> => {
+    const link = card.locator('button.passenger-view-etickets, button:has-text("View E-ticket & receipts")').first();
+    if (await link.isVisible({ timeout: 200 }).catch(() => false)) return true;
     const links = await page.getByText('View E-ticket & receipts').all().catch(() => []);
     for (const l of links) {
-      if (await l.isVisible({ timeout: 200 }).catch(() => false)) return true;
+      if (await l.isVisible({ timeout: 150 }).catch(() => false)) return true;
     }
     return false;
   };
-  // Poll for up to `ms` — the section renders asynchronously after the expand
-  // click, so an instant check gives false negatives and triggers needless
-  // re-clicks that can toggle an already-open card shut.
   const isExpanded = async (ms: number): Promise<boolean> => {
     const deadline = Date.now() + ms;
     do {
       if (await linkVisibleNow()) return true;
-      await delay(150);
+      await delay(75);
     } while (Date.now() < deadline);
     return false;
   };
 
-  // Generous initial wait: covers the render after the preceding clickExpandButton.
-  if (await isExpanded(1200)) return true;
+  // Quick initial check (300ms)
+  if (await isExpanded(300)) return true;
 
-  await card.scrollIntoViewIfNeeded({ timeout: 800 }).catch(() => {});
+  await card.scrollIntoViewIfNeeded({ timeout: 500 }).catch(() => {});
 
-  const clickChevron = async () =>
-    card.locator('button[aria-expanded], button:has-text("expand_more"), button:has-text("keyboard_arrow_down")')
-        .first().click({ timeout: 800 });
-  const clickName = async () => {
-    if (!name) throw new Error('no name');
-    await page.getByText(name, { exact: false }).first().click({ timeout: 1000 });
+  const clickIndicator = async () => {
+    const ind = card.locator('mat-expansion-panel-header .mat-expansion-indicator').first();
+    if (await ind.isVisible({ timeout: 300 }).catch(() => false)) {
+      await ind.click({ timeout: 600 });
+      return;
+    }
+    const header = card.locator('mat-expansion-panel-header').first();
+    if (await header.count().catch(() => 0) > 0) {
+      await header.evaluate((el: HTMLElement) => el.click());
+    }
   };
-  const clickAdult = async () =>
-    card.getByText(/\b(Adult|Child|Infant)\b/i).first().click({ timeout: 800 });
+  const clickName = async () => {
+    const el = card.locator('h2.passenger-name, .passenger-name:not(.passenger-type-label)').first();
+    if (await el.count().catch(() => 0) > 0) {
+      await el.click({ timeout: 800 });
+      return;
+    }
+    if (!name) throw new Error('no name');
+    await page.getByText(name, { exact: false }).first().click({ timeout: 800 });
+  };
+  const clickChevron = async () => {
+    const safeChevron = card.locator(
+      'button[aria-expanded]:not(:has-text("Edit")):not(:has-text("Update")):not(.edit-ffp):not([aria-label*="edit" i]):not([aria-label*="update" i]), ' +
+      'button:has-text("expand_more"):not(:has-text("Edit")):not(:has-text("Update")), ' +
+      'button:has-text("keyboard_arrow_down"):not(:has-text("Edit")):not(:has-text("Update")), ' +
+      'button:has-text("chevron_down"):not(:has-text("Edit")):not(:has-text("Update")), ' +
+      'mat-icon:has-text("expand_more"), mat-icon:has-text("keyboard_arrow_down")'
+    ).first();
+    await safeChevron.click({ timeout: 800 });
+  };
 
-  // Order: chevron (precise) → name → "Adult" → name again (toggle recovery).
-  const targets: Array<() => Promise<unknown>> = [clickChevron, clickName, clickAdult, clickName];
+  const targets: Array<() => Promise<unknown>> = [clickIndicator, clickName, clickChevron];
   for (const target of targets) {
     try { await target(); } catch { continue; }
     if (await isExpanded(500)) {
@@ -1293,7 +1372,7 @@ async function ensureCardExpanded(
     }
   }
 
-  log('   ⚠️  Could not reveal e-ticket section after name / Adult / chevron clicks');
+  log('   ⚠️  Could not reveal e-ticket section');
   return false;
 }
 
@@ -1305,6 +1384,11 @@ async function ensureCardExpanded(
  * the whole Passengers & Extras section (which has 3+).
  */
 async function getPassengerCardRoot(link: Locator, log: LogFn): Promise<Locator> {
+  try {
+    const matPanel = link.locator('xpath=ancestor::mat-expansion-panel').first();
+    if ((await matPanel.count().catch(() => 0)) > 0) return matPanel;
+  } catch { /* fallback below */ }
+
   for (const depth of [3, 4, 5, 6, 7]) {
     try {
       const ancestor = link.locator(`xpath=ancestor::div[${depth}]`).first();
@@ -1323,6 +1407,13 @@ async function getPassengerCardRoot(link: Locator, log: LogFn): Promise<Locator>
  * "Personal details" — the individual card boundary.
  */
 async function getCardByPassengerName(page: Page, name: string, log: LogFn): Promise<Locator> {
+  try {
+    const panel = page.locator('mat-expansion-panel:has(.passenger-name)').filter({ hasText: name }).first();
+    if ((await panel.count().catch(() => 0)) > 0) {
+      return panel;
+    }
+  } catch { /* fallback below */ }
+
   try {
     const nameEls = await page.getByText(name, { exact: false }).all();
     for (const el of nameEls) {
@@ -1360,7 +1451,19 @@ const TITLE_RE = new RegExp(
 );
 
 async function extractFullName(card: Locator, log: LogFn): Promise<string> {
+  const BLOCKED_RE = /^(?:Explore|Plan|Book|Manage|Experience|Loyalty|Support|Saudia|Flight|Flights|Passenger|Passengers|Departing|Returning|Booking|Personal|Missing|Seat)$/i;
+
   try {
+    // 1. Check direct passenger-name element inside card
+    const h2El = card.locator('h2.passenger-name, .passenger-name:not(.passenger-type-label)').first();
+    if ((await h2El.count().catch(() => 0)) > 0) {
+      const h2Text = (await h2El.innerText().catch(() => '')).trim();
+      if (h2Text && !BLOCKED_RE.test(h2Text)) {
+        log(`   Name: ${h2Text}`);
+        return h2Text;
+      }
+    }
+
     let text = await card.innerText({ timeout: 1000 });
     // Strip UI garbage that can prefix or suffix the name
     text = text.replace(/(?:View\s+extras|Add\s+frequent\s+flyer\s+number|airline_seat[_a-z]*|add_circle|done_all|description|luggage|chevron_right|info)\s*/gi, ' ');
@@ -1368,15 +1471,19 @@ async function extractFullName(card: Locator, log: LogFn): Promise<string> {
     const m = text.match(TITLE_RE);
     if (m) {
       const name = m[1].trim();
-      log(`   Name: ${name}`);
-      return name;
+      if (!BLOCKED_RE.test(name)) {
+        log(`   Name: ${name}`);
+        return name;
+      }
     }
     // Fallback — name without a recognised title (e.g. "Abdullah Almineefi · Adult")
     const m2 = text.match(/^([A-Z][a-zA-Z\s\-']+?)(?:\s*[·•]|\s*\n)/m);
     if (m2) {
       const name = m2[1].trim();
-      log(`   Name (no title): ${name}`);
-      return name;
+      if (!BLOCKED_RE.test(name)) {
+        log(`   Name (no title): ${name}`);
+        return name;
+      }
     }
   } catch (err) {
     log(`   ⚠️  Name extraction failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -1431,425 +1538,108 @@ async function extractPersonalDetails(
   let passportNumber = '';
 
   try {
-    // The card shows:  "✓ Personal details  Edit"   "Alfursan Miles · SV xxx  Edit"
-    // We must click the Personal Details Edit, not the FF Edit.
-    //
-    // Strategy: find the INNERMOST element that contains "Personal details" text
-    // (.last() = innermost in DOM order for :has-text()), walk up to its parent
-    // row, and find an Edit button there.  This avoids the outer card container
-    // matching :has-text() and accidentally returning pax1's Edit button.
-    let editBtn: Locator | null = null;
+    // 1. Locate Personal Details Edit or Update button strictly inside .personal-details, .error-missing,
+    // or with aria-label="click to edit/update ...", strictly excluding any frequent-flyer / Alfursan button (.edit-ffp).
+    const editBtn = card.locator(
+      'button[aria-label*="click to edit" i]:not(.edit-ffp), ' +
+      'button[aria-label*="click to update" i]:not(.edit-ffp), ' +
+      '.error-missing button:not(.edit-ffp), ' +
+      '.personal-details button:not(.edit-ffp):not([aria-label*="alfursan" i]):not([aria-label*="frequent" i]), ' +
+      'button:has-text("Update"):not(.edit-ffp)'
+    ).first();
+    const hasEdit = await editBtn.isVisible({ timeout: 250 }).catch(() => false);
 
-    // ── Strategy 0: precise aria-label (confirmed live via debug/probe-final.js) ──
-    // The Personal-details Edit button has aria-label "click to edit <Name>".
-    // The Alfursan / Frequent-flyer Edit — which opens a Login modal and must NOT
-    // be clicked — has aria-label "edit Alfursan details" and class .edit-ffp.
-    //
-    // NOTE: getByRole({ name: /click to edit/ }) does NOT match here — Playwright
-    // computes this button's accessible name from its visible text ("Edit"), not
-    // the aria-label, so the role-name match returns 0. The plain CSS attribute
-    // selector (no case-insensitive `i` flag, which Playwright rejects) matches
-    // exactly the one correct button. :not(.edit-ffp) is belt-and-suspenders.
-    try {
-      const candidate = card.locator('button[aria-label*="click to edit"]:not(.edit-ffp)').first();
-      if (await candidate.isVisible({ timeout: 600 }).catch(() => false)) {
-        editBtn = candidate;
-        log('   Personal Details Edit found (aria-label "click to edit")');
-      }
-    } catch { /* fall through to the text-based strategies below */ }
-
-    // ── Strategy 1: Walk ancestor depths from "Personal details" text ─────────
-    // Tries depths 1-4 above the text node. At each level checks:
-    //   (a) "Personal details" appears in the row text
-    //   (b) NO Alfursan / Frequent Flyer text in the same row  ← key FF guard
-    //   (c) a visible Edit button exists inside that row
-    for (const depth of ['..', '../..', '../../..', '../../../..']) {
-      if (editBtn) break;
-      try {
-        const row     = card.locator('text=Personal details').first().locator(`xpath=${depth}`);
-        const rowText = await row.innerText({ timeout: 600 }).catch(() => '');
-        if (
-          /personal details/i.test(rowText) &&
-          !/alfursan|frequent flyer|flyer miles|ff number/i.test(rowText)
-        ) {
-          const candidate = row.getByText('Edit', { exact: true }).first();
-          if (await candidate.isVisible({ timeout: 600 }).catch(() => false)) {
-            editBtn = candidate;
-            log(`   Personal Details Edit found (ancestor ${depth})`);
-          }
-        }
-      } catch { /* try deeper */ }
-    }
-
-    // ── Strategy 2: Scan every Edit button in the card; pick the one whose ────
-    // nearest ancestor div exclusively contains "Personal details" context.
-    if (!editBtn) {
-      try {
-        // Exclude the Alfursan/FF Edit (class .edit-ffp) so the scan can never
-        // pick the button that opens the Login modal.
-        const allEdits = (await card.getByText('Edit', { exact: true }).all());
-        outer: for (const btn of allEdits) {
-          if (await btn.locator('xpath=ancestor-or-self::button[contains(@class,"edit-ffp")]')
-                       .count().catch(() => 0)) continue;
-          for (const depth of [2, 3, 4, 5]) {
-            try {
-              const anc     = btn.locator(`xpath=ancestor::div[${depth}]`).first();
-              const ancText = await anc.innerText({ timeout: 600 }).catch(() => '');
-              if (
-                /personal details/i.test(ancText) &&
-                !/alfursan|frequent flyer/i.test(ancText)
-              ) {
-                editBtn = btn;
-                log(`   Personal Details Edit found via button scan (div[${depth}])`);
-                break outer;
-              }
-            } catch { /* try next depth */ }
-          }
-        }
-      } catch { /* fall through */ }
-    }
-
-    // ── Strategy 3: "Missing Details" + "Update" (incomplete bookings) ────────
-    if (!editBtn) {
-      for (const depth of ['..', '../..', '../../..']) {
-        if (editBtn) break;
-        try {
-          const row       = card.locator('text=Missing Details').first().locator(`xpath=${depth}`);
-          const candidate = row.getByText('Update', { exact: true }).first();
-          if (await candidate.isVisible({ timeout: 600 }).catch(() => false)) {
-            editBtn = candidate;
-            log('   Missing Details → Update button found');
-          }
-        } catch { /* try deeper */ }
-      }
-    }
-
-    if (!editBtn) {
-      log('   Reason: Personal details Edit button not found — passport extraction skipped');
+    if (!hasEdit) {
+      log('   No personal-details Edit/Update button on this card — using name parser fallback');
       return { lastName, passportNumber };
     }
 
-    // ── Click with open-close-reopen retry ────────────────────────────────────
-    // If the first click opens the wrong modal (login page, or Alfursan account
-    // dialog) close it immediately and click again.  The second open is reliable.
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        const ctx = await editBtn.locator('xpath=../..').innerText({ timeout: 300 }).catch(() => '');
-        log(`   Edit btn context (attempt ${attempt}): "${ctx.slice(0, 100).replace(/\n+/g, ' ')}"`);
-      } catch { /* non-fatal */ }
+    // 2. Click the Edit/Update button
+    await editBtn.click();
+    log(`   Clicked Personal Details Edit/Update for "${passengerName}"`);
 
+    // 3. Wait for the modal dialog to appear (up to 3500ms, resolves as soon as it opens)
+    const dialogLocator = page.locator('[role="dialog"], .mat-mdc-dialog-container').last();
+    let dialogVisible = false;
+    try {
+      await dialogLocator.waitFor({ state: 'visible', timeout: 3500 });
+      dialogVisible = true;
+    } catch {
+      dialogVisible = false;
+    }
+
+    if (!dialogVisible) {
+      log('   ⚠️ Edit dialog did not open');
+      return { lastName, passportNumber };
+    }
+
+    // Ensure form controls inside dialog are attached
+    await dialogLocator.locator('input[formcontrolname="lastName"], input[name*="lastName" i]').first().waitFor({ state: 'attached', timeout: 2500 }).catch(() => {});
+
+    // 4. Extract lastName and passportNumber from the dialog via page.evaluate
+    const formData = await page.evaluate((targetName: string) => {
+      const dialog = document.querySelectorAll('.mat-mdc-dialog-container, [role="dialog"]');
+      const topDlg = dialog[dialog.length - 1];
+      if (!topDlg) return null;
+
+      const forms = Array.from(topDlg.querySelectorAll('form, .passenger-details-form'));
+      let targetContainer: Element = topDlg;
+
+      if (forms.length > 1) {
+        // Multi-passenger form in single modal: match by passenger name
+        const clean = targetName.replace(/^(Mr|Mrs|Ms|Miss|Mstr|Master|Mst|Mx|Dr|Prof)\.?\s+/i, '').toLowerCase().trim();
+        for (const f of forms) {
+          const fn = (f.querySelector('input[formcontrolname="firstName"]') as HTMLInputElement)?.value?.toLowerCase() || '';
+          const ln = (f.querySelector('input[formcontrolname="lastName"]') as HTMLInputElement)?.value?.toLowerCase() || '';
+          if (clean.includes(fn) || clean.includes(ln) || `${fn} ${ln}`.includes(clean)) {
+            targetContainer = f;
+            break;
+          }
+        }
+      }
+
+      const lnInp = (targetContainer.querySelector('input[formcontrolname="lastName"]') ||
+                     targetContainer.querySelector('input[name*="lastName" i]')) as HTMLInputElement | null;
+      const ppInp = (targetContainer.querySelector('input[formcontrolname="passportNumber"]') ||
+                     targetContainer.querySelector('input[name*="passport" i]')) as HTMLInputElement | null;
+
+      const ln = lnInp ? lnInp.value.trim() : '';
+      const pp = ppInp ? ppInp.value.trim() : '';
+
+      // Immediately dismiss modal by clicking Cancel
+      const cancelBtn = (topDlg.querySelector('button.btn-cancel') ||
+                         Array.from(topDlg.querySelectorAll('button')).find(b => b.innerText.trim() === 'Cancel')) as HTMLElement | null;
+      if (cancelBtn) cancelBtn.click();
+
+      return { lastName: ln, passportNumber: pp };
+    }, passengerName);
+
+    if (formData) {
+      lastName = formData.lastName;
+      passportNumber = formData.passportNumber;
+      log(`   ✓ Personal details: Last Name="${lastName}" | Passport="${passportNumber ? '***' + passportNumber.slice(-3) : '(none)'}"`);
+    }
+
+    // 5. Ensure dialog is closed immediately (Cancel button or Escape key)
+    await delay(100);
+    const stillOpen = await dialogLocator.isVisible({ timeout: 200 }).catch(() => false);
+    if (stillOpen) {
       await page.evaluate(() => {
-        document.querySelectorAll('.cdk-overlay-backdrop').forEach(el => el.remove());
+        const cancelBtn = (document.querySelector('button.btn-cancel') ||
+                           Array.from(document.querySelectorAll('button')).find(b => b.innerText.trim() === 'Cancel')) as HTMLElement | null;
+        if (cancelBtn) cancelBtn.click();
       });
-      await page.waitForTimeout(100);
-
-      await editBtn.click();
-      log(`   Clicked Edit (attempt ${attempt})`);
-      await delay(120);
-
-      // Check if the wrong dialog opened
-      try {
-        const dlgCount = await page.locator('[role="dialog"]').count();
-        if (dlgCount > 0) {
-          const topText = await page.locator('[role="dialog"]').last()
-            .innerText({ timeout: 400 }).catch(() => '');
-          const isWrong =
-            /log\s*in|sign\s*in|email.*password|continue\s+with\s+google|alfursan\s+account/i.test(topText) &&
-            !/edit passenger details/i.test(topText);
-          if (isWrong && attempt === 1) {
-            log('   ⚠️  Wrong modal (login/Alfursan) on first click — closing and retrying');
-            await closeAnyOpenModal(page, log);
-            await delay(100);
-            continue; // retry click
-          }
-        }
-      } catch { /* ignore check errors */ }
-
-      break; // dialog looks correct (or none yet) — fall through to failsafes
-    }
-
-    // ── Failsafe: did clicking Edit navigate to the login page? ──────────
-    if (page.url().includes('socialLogin') || page.url().includes('login')) {
-      log('   Reason: Edit click navigated to login page (URL navigated away) — passport skipped');
-      await closeAnyOpenModal(page, log);
-      return { lastName, passportNumber };
-    }
-
-    // ── Wait for a dialog to appear — retry if needed ────────────────────────
-    let dialogFound = false;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const count = await page.locator('[role="dialog"]').count();
-      if (count > 0) { dialogFound = true; break; }
-      log(`   Waiting for dialog to appear (attempt ${attempt + 1})...`);
-      await delay(200);
-    }
-    if (!dialogFound) {
-      log('   Reason: Personal details modal never opened after Edit click — passport skipped');
-      return { lastName, passportNumber };
-    }
-
-    // ── Failsafe: detect and close wrong modals ───────────────────────────────
-    // If a login / sign-in modal opened instead of the passenger details modal,
-    // close it immediately and bail out of passport extraction.
-    try {
-      // Use the visible dialog only — closed modals linger in React DOM
-      const modal = page.locator('[role="dialog"]:visible').last();
-      const modalText = await modal.innerText({ timeout: 400 }).catch(() => '');
-      log(`   Modal text (first 200): "${modalText.slice(0, 200).replace(/\n+/g, ' ')}"`);
-
-      const isWrongModal =
-        /log\s*in|sign\s*in|email.*password|password.*email|continue\s+with\s+google|continue\s+with\s+apple|forgot\s+password/i
-          .test(modalText);
-
-      if (isWrongModal) {
-        log('   Reason: Wrong modal opened (login/sign-in instead of Edit passenger details) — passport skipped');
-        for (const fn of [
-          // The login modal typically has a × (cross) button in the top right
-          () => modal.locator('button:has-text("close")').first().click({ timeout: 400 }),
-          () => modal.locator('button[aria-label*="close" i]').first().click({ timeout: 400 }),
-          () => modal.locator('button[aria-label*="dismiss" i]').first().click({ timeout: 400 }),
-          () => modal.getByRole('button', { name: /close/i }).first().click({ timeout: 400 }),
-          () => modal.getByRole('button', { name: /^[×✕✖xX]$/i }).first().click({ timeout: 400 }),
-          // Click the first button in the modal (often the X close in top-right)
-          () => modal.locator('button').first().click({ timeout: 400 }),
-          () => page.keyboard.press('Escape'),
-          async () => { await delay(75); await page.keyboard.press('Escape'); },
-        ]) {
-          try {
-            await fn();
-            await delay(150);
-            // Verify it actually closed
-            const stillOpen = await modal.isVisible({ timeout: 300 }).catch(() => false);
-            if (!stillOpen) break;
-          } catch { /* try next */ }
-        }
-        await delay(100);
-        return { lastName, passportNumber }; // empty — continue with parseLastName fallback
-      }
-    } catch { /* modal not found or innerText failed — proceed normally */ }
-
-    // ── Find the VISIBLE "Edit passenger details" dialog ────────────────────
-    // Strategy: check [role="dialog"], then broader selectors for modals.
-    // For each candidate, dump HTML tag + attributes + visibility for diagnosis.
-    const allDialogs = await page.locator('[role="dialog"]').all();
-    log(`   Diagnostic: ${allDialogs.length} [role="dialog"] elements in DOM`);
-
-    let dlg: Locator | null = null;
-    for (let di = 0; di < allDialogs.length; di++) {
-      const vis = await allDialogs[di].isVisible().catch(() => false);
-      // Dump outer HTML tag (first 300 chars) for structure diagnosis
-      const outerHtml = await allDialogs[di].evaluate(
-        (el: Element) => el.outerHTML.slice(0, 300)
-      ).catch(() => '(no html)');
-      const snippet = await allDialogs[di].innerText({ timeout: 250 }).catch(() => '');
-      const hasEditPD = /edit passenger details/i.test(snippet);
-      const inputVal = await allDialogs[di].locator('input').nth(1).inputValue().catch(() => '(none)');
-      log(`   Dialog[${di}]: visible=${vis} | editPD=${hasEditPD} | input[1]="${inputVal}"`);
-      log(`   Dialog[${di}] HTML: ${outerHtml.slice(0, 200).replace(/\n+/g, ' ')}`);
-      log(`   Dialog[${di}] text: "${snippet.slice(0, 100).replace(/\n+/g, ' ')}"`);
-      if (vis && hasEditPD) {
-        dlg = allDialogs[di];
-      }
-    }
-
-    // Fallback: if no [role="dialog"], check for other modal patterns
-    if (!dlg) {
-      log('   No [role="dialog"] match — checking alternative modal selectors...');
-      const altSelectors = [
-        '[class*="modal" i]',
-        '[class*="dialog" i]',
-        '[class*="overlay" i]',
-        '[data-testid*="modal" i]',
-        '[data-testid*="dialog" i]',
-      ];
-      for (const sel of altSelectors) {
-        try {
-          const els = await page.locator(sel).all();
-          for (const el of els) {
-            const vis = await el.isVisible().catch(() => false);
-            if (!vis) continue;
-            const txt = await el.innerText({ timeout: 400 }).catch(() => '');
-            if (/edit passenger details/i.test(txt)) {
-              log(`   Found modal via "${sel}" — using it`);
-              dlg = el;
-              break;
-            }
-          }
-          if (dlg) break;
-        } catch { /* skip */ }
-      }
-    }
-
-    // Remove any lingering CDK overlay backdrop before extracting data
-    await page.evaluate(() => {
-      document.querySelectorAll('.cdk-overlay-backdrop').forEach(el => el.remove());
-    });
-
-    const dialog = page.locator('[role="dialog"]:visible').last();
-
-    // Last resort: try to read inputs directly from the page if a form is visible
-    if (!dlg) {
-      log('   ⚠️  No modal found — trying direct page-level input read');
-      // Check if there's a visible "Last name" input anywhere on the page
-      try {
-        const lnInput = dialog.getByLabel('Last name', { exact: false }).first();
-        if (await lnInput.isVisible({ timeout: 400 }).catch(() => false)) {
-          log('   Found visible "Last name" input on page — reading directly');
-          lastName = await lnInput.inputValue({ timeout: 500 });
-          log(`   Last name (page-level): "${lastName}"`);
-        }
-      } catch { /* nothing */ }
-      try {
-        const ppInput = dialog.getByLabel('Passport number', { exact: false }).first();
-        if (await ppInput.isVisible({ timeout: 400 }).catch(() => false)) {
-          passportNumber = await ppInput.inputValue({ timeout: 500 });
-          log(`   Passport (page-level): ${passportNumber ? '***' + passportNumber.slice(-3) : '(blank)'}`);
-        }
-      } catch { /* nothing */ }
-
-      // Close whatever opened
-      await page.keyboard.press('Escape').catch(() => {});
       await delay(100);
-      await page.keyboard.press('Escape').catch(() => {});
-      return { lastName, passportNumber };
-    }
-
-    // ── Read inputs from the CORRECT form ──────────────────────────────────
-    // The Saudia "Edit passenger details" dialog contains one <form> per
-    // passenger (class="passenger-details-form").  ALL forms are inside a
-    // single [role="dialog"].  We must find the form that belongs to THIS
-    // passenger by matching the passenger's name against each form's
-    // firstName + lastName input values.
-    try {
-      const formData = await page.evaluate((paxName: string) => {
-        const allDlgEls = Array.from(document.querySelectorAll('[role="dialog"]'));
-        const dlgEl = [...allDlgEls].reverse().find(el => {
-          const r = el.getBoundingClientRect();
-          return r.width > 0 && r.height > 0;
-        }) || allDlgEls[allDlgEls.length - 1];
-        if (!dlgEl) return null;
-        const forms = dlgEl.querySelectorAll('form');
-        if (forms.length === 0) return null;
-
-        const get = (form: Element, name: string) => {
-          const inp = form.querySelector(`input[formcontrolname="${name}"]`) as HTMLInputElement | null;
-          return inp?.value ?? '';
-        };
-
-        // Strip title prefix from the passenger name for matching
-        // e.g. "Mrs. Fazila Imtiaz" → "Fazila Imtiaz"
-        const nameClean = paxName
-          .replace(/^(Mr|Mrs|Ms|Miss|Mstr|Master|Mst|Mx|Dr|Prof|Professor|Rev|Capt|Captain|Col|Gen|Sir|Lady|Lord|Dame|Inf|Infant|Baby)\.?\s+/i, '')
-          .trim()
-          .toLowerCase();
-
-        // Try to match each form's firstName+lastName to the passenger name
-        let matchedForm: Element | null = null;
-        const formDetails: Array<{idx: number; fn: string; ln: string; pp: string; matched: boolean}> = [];
-
-        for (let i = 0; i < forms.length; i++) {
-          const fn = get(forms[i], 'firstName');
-          const ln = get(forms[i], 'lastName');
-          const pp = get(forms[i], 'passportNumber');
-          const formFullName = `${fn} ${ln}`.toLowerCase().trim();
-
-          // Match if the form's name is contained in the passenger name or vice versa
-          const matched = nameClean.includes(formFullName) ||
-                         formFullName.includes(nameClean) ||
-                         nameClean.includes(fn.toLowerCase()) && nameClean.includes(ln.toLowerCase());
-
-          formDetails.push({ idx: i, fn, ln, pp, matched });
-          if (matched) matchedForm = forms[i];
-        }
-
-        // If no match found, fall back to the Edit button's aria-label
-        if (!matchedForm) {
-          const editBtns = dlgEl.querySelectorAll('button[aria-label*="click to edit"]');
-          // The aria-labels correspond 1:1 with the forms
-          for (let i = 0; i < editBtns.length && i < forms.length; i++) {
-            const label = (editBtns[i].getAttribute('aria-label') || '').toLowerCase();
-            if (label.includes(nameClean) || nameClean.split(' ').every(w => label.includes(w))) {
-              matchedForm = forms[i];
-              break;
-            }
-          }
-        }
-
-        if (!matchedForm) return { formCount: forms.length, formDetails, matched: false, firstName: '', lastName: '', passport: '' };
-
-        return {
-          formCount: forms.length,
-          formDetails,
-          matched: true,
-          firstName: get(matchedForm, 'firstName'),
-          lastName:  get(matchedForm, 'lastName'),
-          passport:  get(matchedForm, 'passportNumber'),
-        };
-      }, passengerName);
-
-      if (formData) {
-        log(`   Dialog has ${formData.formCount} form(s) — match by name "${passengerName}"`);
-        formData.formDetails?.forEach((fd: any) =>
-          log(`   Form[${fd.idx}]: ${fd.fn} ${fd.ln} | PP: ${fd.pp ? '***' + fd.pp.slice(-3) : '(blank)'} | matched=${fd.matched}`)
-        );
-        if (formData.matched) {
-          lastName       = formData.lastName;
-          passportNumber = formData.passport;
-          log(`   ✓ Last name: "${lastName}" | Passport: ${passportNumber ? '***' + passportNumber.slice(-3) : '(blank)'}`);
-        } else {
-          log('   ⚠️  No form matched passenger name — trying fallback');
-        }
-      } else {
-        log('   ⚠️  Could not read form data via evaluate — trying fallback');
+      if (await dialogLocator.isVisible({ timeout: 150 }).catch(() => false)) {
+        await page.keyboard.press('Escape').catch(() => {});
+        await delay(100);
       }
-    } catch (err) {
-      log(`   ⚠️  Form evaluate failed: ${err instanceof Error ? err.message : String(err)}`);
     }
-
-    // Fallback: if evaluate didn't get data, try label-based approach
-    if (!lastName) {
-      try {
-        lastName = await dlg.getByLabel('Last name', { exact: false })
-          .inputValue({ timeout: 500 });
-        log(`   Last name (label fallback): "${lastName}"`);
-      } catch { log('   ⚠️  Last name not found via label either'); }
-    }
-    if (!passportNumber) {
-      try {
-        passportNumber = await dlg.getByLabel('Passport number', { exact: false })
-          .inputValue({ timeout: 500 });
-        log(`   Passport (label fallback): ${passportNumber ? '***' + passportNumber.slice(-3) : '(blank)'}`);
-      } catch { /* skip */ }
-    }
-
-    // ── Close the modal (never Save Changes) ─────────────────────────────────
-    // Saudia uses material icon font — the close button shows "close" as text
-    const closeStrategies: Array<() => Promise<void>> = [
-      () => dlg!.locator('button:has-text("close")').first().click({ timeout: 400 }),
-      () => dlg!.getByRole('button', { name: /cancel/i }).first().click({ timeout: 400 }),
-      () => dlg!.getByRole('button', { name: /close/i }).first().click({ timeout: 400 }),
-      () => dlg!.locator('button[aria-label*="close" i]').first().click({ timeout: 400 }),
-      () => dlg!.getByRole('button', { name: /^[×✕✖xX]$/i }).first().click({ timeout: 400 }),
-      () => dlg!.locator('button').first().click({ timeout: 400 }),
-      () => page.keyboard.press('Escape'),
-      async () => { await delay(75); await page.keyboard.press('Escape'); },
-    ];
-    for (const fn of closeStrategies) {
-      try {
-        await fn();
-        await delay(150);
-        // Verify the modal is actually closed before moving on
-        const stillVisible = await dlg!.isVisible({ timeout: 300 }).catch(() => false);
-        if (!stillVisible) { log('   Closed modal'); break; }
-      } catch { /* try next */ }
-    }
-
-    await delay(50);
   } catch (err) {
-    log(`   ⚠️  Personal details error: ${err instanceof Error ? err.message : String(err)}`);
-    // Emergency close
-    await closeAnyOpenModal(page, log);
-    await delay(75);
+    log(`   ⚠️ Personal details error: ${err instanceof Error ? err.message : String(err)}`);
+    // Emergency cleanup
+    await page.keyboard.press('Escape').catch(() => {});
+    await delay(100);
   }
 
   return { lastName, passportNumber };
@@ -1869,14 +1659,17 @@ async function extractEticket(
   let bookingRef   = '';   // PNR read from the e-ticket modal (shared across passengers)
 
   try {
+    // Defense: Ensure any stray modal is closed so the e-ticket link is not covered
+    await closeAnyOpenModal(page, log);
+
     // Find "View E-ticket & receipts" — card-scoped first, page-level index fallback
     // Card-scoped is reliable; page-level index drifts as cards expand/collapse.
     let eticketLink: Locator | null = null;
 
     try {
-      const cardLinks = await card.getByText('View E-ticket & receipts').all();
-      if (cardLinks.length > 0) {
-        eticketLink = cardLinks[0];
+      const cardBtn = card.locator('button.passenger-view-etickets, button:has-text("View E-ticket & receipts")').first();
+      if (await cardBtn.isVisible({ timeout: 300 }).catch(() => false)) {
+        eticketLink = cardBtn;
         log('   E-ticket link found within card');
       }
     } catch { /* fall through to page-level */ }
@@ -1885,9 +1678,9 @@ async function extractEticket(
       // Saudia uses a single-open accordion — only ONE card is expanded at a time.
       // So there is always exactly ONE visible "View E-ticket & receipts" link,
       // regardless of how many passengers there are.  Find the first visible one.
-      const allLinks = await page.getByText('View E-ticket & receipts').all();
+      const allLinks = await page.locator('button.passenger-view-etickets, button:has-text("View E-ticket & receipts")').all();
       for (const link of allLinks) {
-        if (await link.isVisible({ timeout: 500 }).catch(() => false)) {
+        if (await link.isVisible({ timeout: 400 }).catch(() => false)) {
           eticketLink = link;
           log('   E-ticket link: first visible on page (single-accordion strategy)');
           break;
@@ -1897,13 +1690,12 @@ async function extractEticket(
 
     // Recovery: the link is missing only because the card never expanded (the ▼
     // click can fail on some cards). Re-expand this passenger's card by clicking
-    // the name / "· Adult" / chevron, then retry before giving up — this is what
-    // was skipping otherwise-good tickets.
+    // the name / chevron, then retry before giving up.
     if (!eticketLink) {
       log('   ↻ E-ticket link not visible — re-expanding card and retrying');
       await ensureCardExpanded(page, card, passengerName, passengerIndex, log);
       await delay(200);
-      const retryLinks = await page.getByText('View E-ticket & receipts').all();
+      const retryLinks = await page.locator('button.passenger-view-etickets, button:has-text("View E-ticket & receipts")').all();
       for (const link of retryLinks) {
         if (await link.isVisible({ timeout: 500 }).catch(() => false)) {
           eticketLink = link;
@@ -1938,18 +1730,17 @@ async function extractEticket(
 
     // ── Failsafe: if a login-like dialog appeared ────────────────────────
     try {
-      const visibleModal = page.locator('[role="dialog"]:visible').last();
+      const visibleModal = page.locator('[role="dialog"]:visible, .mat-mdc-dialog-container:visible').last();
       const mText = await visibleModal.innerText({ timeout: 800 }).catch(() => '');
       if (/log\s*in|sign\s*in|email.*password|continue\s+with\s+google|forgot\s+password/i.test(mText)) {
         log('   Reason: Login modal appeared on e-ticket click (wrong modal opened) — ticket skipped');
         for (const fn of [
-          // The login modal typically has a × (cross) button in the top right
+          () => visibleModal.locator('.custom-overlay-close, button.close-button, button.mat-mdc-dialog-close').first().click({ timeout: 400 }),
           () => visibleModal.locator('button:has-text("close")').first().click({ timeout: 400 }),
           () => visibleModal.locator('button[aria-label*="close" i]').first().click({ timeout: 400 }),
           () => visibleModal.locator('button[aria-label*="dismiss" i]').first().click({ timeout: 400 }),
           () => visibleModal.getByRole('button', { name: /close/i }).first().click({ timeout: 400 }),
           () => visibleModal.getByRole('button', { name: /^[×✕✖xX]$/i }).first().click({ timeout: 400 }),
-          // Click the first button in the modal (often the X close in top-right)
           () => visibleModal.locator('button').first().click({ timeout: 400 }),
           () => page.keyboard.press('Escape'),
           async () => { await delay(75); await page.keyboard.press('Escape'); },
@@ -1968,8 +1759,10 @@ async function extractEticket(
     // Step 5: Click "View E-ticket" in the outer modal (NOT "View receipt")
     let viewEticketBtn: Locator | null = null;
     const viewSelectors = [
-      () => page.getByRole('link',   { name: /^View E-ticket$/i }).first(),
+      () => page.locator('button.view-receipt').first(),
+      () => page.locator('button[aria-label*="View"][aria-label*="E-ticket"]').first(),
       () => page.getByRole('button', { name: /^View E-ticket$/i }).first(),
+      () => page.getByRole('link',   { name: /^View E-ticket$/i }).first(),
       () => page.getByText('View E-ticket', { exact: true }).first(),
       () => page.getByText(/^View E-ticket$/i).first(),
     ];
@@ -2028,7 +1821,7 @@ async function extractEticket(
           try {
             accordionText = await dialogEl.innerText({ timeout: 1000 });
           } catch {
-            accordionText = await page.locator('body').innerText().catch(() => '');
+            accordionText = await getSafeBodyText(page, 1500);
           }
 
           // Ticket number: "E-ticket number  065-2196017977"
@@ -2081,6 +1874,7 @@ async function extractEticket(
 
       let modalText = '';
       const modalSelectors = [
+        '.mat-mdc-dialog-container',
         '[role="dialog"]',
         '[class*="eticket" i]',
         '[class*="e-ticket" i]',
@@ -2106,7 +1900,7 @@ async function extractEticket(
 
       if (!modalText) {
         log('   ⚠️  Inner modal text empty — reading full page');
-        modalText = await page.locator('body').innerText().catch(() => '');
+        modalText = await getSafeBodyText(page, 1500);
       }
 
       // E-ticket number: "E-ticket number   065-2196017977"
@@ -2131,12 +1925,12 @@ async function extractEticket(
         const nameClean = passengerName
           .replace(/^(Mr|Mrs|Ms|Miss|Mstr|Master|Mst|Mx|Dr|Prof|Captain|Capt|Col|Gen|Sir|Lady|Lord|Dame|Inf|Infant|Baby)\.?\s+/i, '')
           .trim().toLowerCase();
-        const nameWords = nameClean.split(/\s+/);
+        const nameWords = nameClean.split(/\s+/).filter((w: string) => w.length > 2);
         const modalLower = modalText.toLowerCase();
-        // Check if at least the last name word appears in the modal text
-        const lastWord = nameWords[nameWords.length - 1] || '';
-        if (lastWord.length > 2 && !modalLower.includes(lastWord)) {
-          log(`   ⚠️  TICKET MISMATCH: "${lastWord}" not found in e-ticket modal — skipping ticket`);
+        // Check if any significant word of the passenger's name appears in the modal text
+        const hasWord = nameWords.some((w: string) => modalLower.includes(w));
+        if (nameWords.length > 0 && !hasWord) {
+          log(`   ⚠️  TICKET MISMATCH: Passenger name "${passengerName}" not found in e-ticket modal — skipping ticket`);
           ticketNumber = '';
           travelClass  = '';
         }
@@ -2162,14 +1956,14 @@ async function extractEticket(
 
   // Final cleanup: dismiss ANY remaining visible dialogs to prevent blocking next passenger
   try {
-    const remaining = await page.locator('[role="dialog"]').all();
+    const remaining = await page.locator('[role="dialog"], .mat-mdc-dialog-container').all();
     for (const d of remaining) {
       if (await d.isVisible({ timeout: 100 }).catch(() => false)) {
         log('   ⚠️  Stale dialog still open after e-ticket — force closing');
         await page.keyboard.press('Escape');
         await delay(100);
         if (await d.isVisible({ timeout: 100 }).catch(() => false)) {
-          await d.locator('button:has-text("close")').first().click({ timeout: 1000 }).catch(() => {});
+          await d.locator('.custom-overlay-close, button.close-button, button.mat-mdc-dialog-close, button:has-text("close")').first().click({ timeout: 1000 }).catch(() => {});
           await delay(100);
         }
       }
@@ -2181,7 +1975,10 @@ async function extractEticket(
 
 /** Pulls a "Booking reference" value (PNR) out of e-ticket modal/dialog text */
 function parseBookingRef(text: string): string {
-  const m = text.match(/Booking\s*reference\s*[:#]?\s*([A-Z0-9]{6})\b/i);
+  const m =
+    text.match(/Booking\s*reference\s*[:#]?\s*([A-Z0-9]{6})\b/i) ??
+    text.match(/\bPNR\s*[:#]?\s*([A-Z0-9]{6})\b/i) ??
+    text.match(/Booking\s*ref(?:erence)?\s*code\s*[:#]?\s*([A-Z0-9]{6})\b/i);
   if (m && looksLikePnr(m[1].toUpperCase())) return m[1].toUpperCase();
   return '';
 }
@@ -2194,8 +1991,15 @@ function parseBookingRef(text: string): string {
  */
 async function closeTopModal(page: Page, log: LogFn): Promise<void> {
   const strategies: Array<() => Promise<void>> = [
-    // Angular Material dialog close button (renders "close" as icon font text)
+    () => page.locator('.custom-overlay-close, button.close-button, button.mat-mdc-dialog-close').last().click({ timeout: 400 }),
     () => page.locator('[role="dialog"] button:has-text("close")').last().click({ timeout: 400 }),
+    () => page.locator('button:has-text("close")').last().click({ timeout: 400 }),
+    async () => {
+      await page.evaluate(() => {
+        const closeBtns = Array.from(document.querySelectorAll('.custom-overlay-close, button.close-button, button.mat-mdc-dialog-close, button:has-text("close")'));
+        if (closeBtns.length > 0) (closeBtns[closeBtns.length - 1] as HTMLElement).click();
+      });
+    },
     () => page.locator('[role="dialog"] a.close-icon').last().click({ timeout: 400 }),
     () => page.getByRole('button', { name: /^[×x✕✖]$/i }).last().click({ timeout: 400 }),
     () => page.locator('button[aria-label*="close" i]').last().click({ timeout: 400 }),
@@ -2210,7 +2014,7 @@ async function closeTopModal(page: Page, log: LogFn): Promise<void> {
       await fn();
       await delay(100);
       // Verify it actually closed
-      const stillOpen = await page.locator('[role="dialog"]').last().isVisible({ timeout: 200 }).catch(() => false);
+      const stillOpen = await page.locator('[role="dialog"], .mat-mdc-dialog-container').last().isVisible({ timeout: 200 }).catch(() => false);
       if (!stillOpen) {
         log('   ✓ Modal closed');
         return;
@@ -2221,16 +2025,21 @@ async function closeTopModal(page: Page, log: LogFn): Promise<void> {
 
 // ── Utility ───────────────────────────────────────────────────────────────────
 
-/** Extracts the last name by stripping the title prefix and taking the final word */
+/**
+ * Extracts the last name by stripping the title prefix and taking all words after the first name.
+ * Rule: Word 1 = First Name, all remaining words (2, 3, or more words) = Last Name.
+ * If only 1 word is present, it is returned as the Last Name.
+ */
 function parseLastName(fullName: string): string {
-  // Strip any known title prefix before taking the last word as last name
+  // Strip any known title prefix before taking the remaining words
   const titleStripRe = new RegExp(`^(?:${TITLE_PATTERN})\\.?\\s+`, 'i');
   const stripped = fullName.replace(titleStripRe, '').trim();
-  const parts = stripped.split(/\s+/);
-  return parts[parts.length - 1] ?? '';
+  const parts = stripped.split(/\s+/).filter(Boolean);
+  if (parts.length <= 1) return parts[0] ?? '';
+  return parts.slice(1).join(' ');
 }
 
 /** Returns a text snapshot of the page (for debugging) */
 export async function getPageSnapshot(page: Page): Promise<string> {
-  return page.locator('body').innerText().catch(() => '');
+  return getSafeBodyText(page, 1500);
 }

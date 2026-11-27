@@ -1,11 +1,6 @@
 import React from 'react';
 import { AppState } from '../App';
 
-// Build-time flag injected by webpack DefinePlugin. When '1', this is the
-// extraction-only variant: the Booking List (auto-entry) picker is hidden so
-// the app only reads already-open tabs. Auto-entry code is left fully intact.
-const EXTRACTION_ONLY = process.env.EXTRACTION_ONLY === '1';
-
 type Props = {
   appState: AppState;
   setAppState: React.Dispatch<React.SetStateAction<AppState>>;
@@ -26,20 +21,6 @@ const Screen1: React.FC<Props> = ({ appState, setAppState, onNext }) => {
     const folderPath = await window.electronAPI.openFolder();
     if (folderPath) {
       setAppState(prev => ({ ...prev, outputFolderPath: folderPath }));
-    }
-  };
-
-  const handleSelectBookingList = async () => {
-    const filePath = await window.electronAPI.openFile([
-      { name: 'Booking List', extensions: ['xlsx', 'csv'] },
-    ]);
-    if (!filePath) return;
-    setAppState(prev => ({ ...prev, bookingListPath: filePath, bookingCount: 0 }));
-    try {
-      const entries = await window.electronAPI.parseBookingList(filePath);
-      setAppState(prev => ({ ...prev, bookingCount: entries.length }));
-    } catch {
-      setAppState(prev => ({ ...prev, bookingCount: -1 })); // -1 = parse error
     }
   };
 
@@ -99,41 +80,6 @@ const Screen1: React.FC<Props> = ({ appState, setAppState, onNext }) => {
             Select .xlsx
           </button>
         </div>
-
-        {!EXTRACTION_ONLY && (
-        <>
-        <div className="divider" />
-
-        {/* Booking list row (PNR + surname input) */}
-        <div className="file-row">
-          <div className="file-info">
-            <span className="file-label">Booking List (PNR + Last Name)</span>
-            <span className={`file-path ${appState.bookingListPath ? 'path-selected' : 'path-empty'}`}>
-              {appState.bookingListPath ? basename(appState.bookingListPath) : 'No file selected'}
-            </span>
-            {appState.bookingListPath && (
-              <span className="file-full-path" title={appState.bookingListPath}>
-                {appState.bookingListPath}
-              </span>
-            )}
-            {appState.bookingListPath && appState.bookingCount > 0 && (
-              <span className="file-path path-selected" style={{ color: '#2e9e5b' }}>
-                ✓ {appState.bookingCount} unique PNR{appState.bookingCount !== 1 ? 's' : ''} found —
-                open up to {appState.bookingCount} tabs (first N processed)
-              </span>
-            )}
-            {appState.bookingListPath && appState.bookingCount === -1 && (
-              <span className="file-path path-empty" style={{ color: '#d9534f' }}>
-                ⚠️ Could not read this file — check it has a PNR + Name column
-              </span>
-            )}
-          </div>
-          <button className="btn btn-outline" onClick={handleSelectBookingList}>
-            Select .xlsx / .csv
-          </button>
-        </div>
-        </>
-        )}
 
         <div className="divider" />
 

@@ -20,6 +20,7 @@ declare global {
 
       // Browser
       detectBrowsers: () => Promise<{ name: string; executablePath: string; icon: string; userDataDir: string }[]>;
+      launchBrowser:  (port: number) => Promise<{ success: boolean; error?: string }>;
       connectBrowser: (port: number) => Promise<{ success: boolean; tabCount: number; error?: string }>;
 
       // Full automation

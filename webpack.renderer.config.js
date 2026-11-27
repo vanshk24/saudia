@@ -29,9 +29,9 @@ module.exports = {
   },
   plugins: [
     // Build-time flag: EXTRACTION_ONLY=1 produces the extraction-only variant
-    // (hides the Booking List / auto-entry picker). Default '' = full app.
+    // (hides the Booking List / auto-entry picker). Default '1' = extraction-only.
     new webpack.DefinePlugin({
-      'process.env.EXTRACTION_ONLY': JSON.stringify(process.env.EXTRACTION_ONLY || ''),
+      'process.env.EXTRACTION_ONLY': JSON.stringify(process.env.EXTRACTION_ONLY || '1'),
     }),
     new HtmlWebpackPlugin({
       template: './renderer/index.html',

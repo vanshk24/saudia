@@ -21,6 +21,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   detectBrowsers: (): Promise<import('./browserDetect').DetectedBrowser[]> =>
     ipcRenderer.invoke('browser:detect'),
 
+  launchBrowser: (port: number): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke('browser:launch', port),
+
   connectBrowser: (port: number): Promise<{ success: boolean; tabCount: number; saudiaCount: number; error?: string }> =>
     ipcRenderer.invoke('browser:connect', port),
 

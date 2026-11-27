@@ -1,6 +1,6 @@
 {
   "name": "saudia-automation",
-  "version": "1.1.0",
+  "version": "1.1.7",
   "description": "Saudia Airlines booking automation tool",
   "main": "dist/electron/main.js",
   "scripts": {

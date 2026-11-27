@@ -20,7 +20,9 @@ const Screen2: React.FC<Props> = ({ appState, setAppState, onBack, onNext }) => 
   const [chromePath, setChromePath] = useState<string>('');
   const [port, setPort] = useState<number>(appState.port || DEFAULT_PORT);
   const [connecting, setConnecting] = useState(false);
+  const [launching, setLaunching] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
+  const [launchSuccess, setLaunchSuccess] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const connected = appState.browserConnected;
@@ -43,6 +45,21 @@ const Screen2: React.FC<Props> = ({ appState, setAppState, onBack, onNext }) => 
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     });
+  };
+
+  const handleLaunch = async () => {
+    setLaunching(true);
+    setConnectError(null);
+    setLaunchSuccess(null);
+
+    const result = await window.electronAPI.launchBrowser(port);
+    if (result.success) {
+      setLaunchSuccess(`Chrome launched on port ${port}! Open your Saudia tabs, then click Connect to Browser below.`);
+      setTimeout(() => setLaunchSuccess(null), 10000);
+    } else {
+      setConnectError(`Failed to launch Chrome automatically: ${result.error || 'Unknown error'}`);
+    }
+    setLaunching(false);
   };
 
   const handleConnect = async () => {
@@ -87,7 +104,7 @@ const Screen2: React.FC<Props> = ({ appState, setAppState, onBack, onNext }) => 
           <div className="captcha-step">
             <span className="captcha-num">1</span>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <span>Open a terminal and run this command to launch Chrome:</span>
+              <span>Click to automatically launch Chrome with debugging enabled, or copy and run the command:</span>
               <div className="port-row" style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '8px 0' }}>
                 <label htmlFor="cdp-port">Debug port:</label>
                 <input
@@ -97,7 +114,7 @@ const Screen2: React.FC<Props> = ({ appState, setAppState, onBack, onNext }) => 
                   value={port}
                   min={1024}
                   max={65535}
-                  disabled={connecting}
+                  disabled={connecting || launching}
                   onChange={e => setPort(Number(e.target.value) || DEFAULT_PORT)}
                   style={{ width: '90px' }}
                 />
@@ -107,10 +124,37 @@ const Screen2: React.FC<Props> = ({ appState, setAppState, onBack, onNext }) => 
               </div>
               <div className="command-box">
                 <span className="captcha-url">{chromeCommand}</span>
-                <button className="btn btn-outline btn-copy" onClick={handleCopy}>
-                  {copied ? '✓ Copied' : 'Copy'}
-                </button>
+                <div style={{ display: 'flex', gap: '8px', flexShrink: 0, alignItems: 'center' }}>
+                  <button
+                    className="btn btn-primary"
+                    style={{ padding: '6px 14px', fontSize: '13px', display: 'flex', alignItems: 'center', gap: '5px' }}
+                    onClick={handleLaunch}
+                    disabled={launching}
+                    title="Automatically launch Chrome on this debugging port"
+                  >
+                    {launching ? 'Launching…' : '🚀 Launch Chrome'}
+                  </button>
+                  <button className="btn btn-outline btn-copy" onClick={handleCopy}>
+                    {copied ? '✓ Copied' : 'Copy'}
+                  </button>
+                </div>
               </div>
+              {launchSuccess && (
+                <div style={{
+                  marginTop: '8px',
+                  padding: '8px 12px',
+                  background: 'rgba(74, 222, 128, 0.1)',
+                  border: '1px solid rgba(74, 222, 128, 0.25)',
+                  borderRadius: '6px',
+                  color: '#4ade80',
+                  fontSize: '12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}>
+                  <span>✓</span> {launchSuccess}
+                </div>
+              )}
             </div>
           </div>
 
@@ -119,10 +163,9 @@ const Screen2: React.FC<Props> = ({ appState, setAppState, onBack, onNext }) => 
             <span className="captcha-num">2</span>
             <span>
               In that Chrome window, open one Saudia <strong>“Manage booking”</strong> tab
-              for each PNR you want done (saudia.com → <em>Manage</em>). Leave each tab on
-              the Manage form — the automation fills the PNR + last name and clicks
-              Continue for you. Open as many tabs as PNRs you want processed; the first
-              that many PNRs from your booking list are used.
+              for each PNR you want done (saudia.com → <em>Manage</em>). Search each booking
+              (enter PNR + last name → Continue) and leave each tab sitting on the
+              <strong> loaded booking-details page</strong>.
             </span>
           </div>
 

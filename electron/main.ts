@@ -1,5 +1,7 @@
 import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron';
 import path from 'path';
+import fs from 'fs';
+import { spawn } from 'child_process';
 import { readWordFile } from '../automation/readWord';
 import { groupPassengers } from '../automation/groupPassengers';
 import { readBookingList } from '../automation/readBookingList';
@@ -89,6 +91,38 @@ ipcMain.handle('bookinglist:parse', async (_event, filePath: string) => {
 // ── Browser detection ─────────────────────────────────────────────────────────
 
 ipcMain.handle('browser:detect', () => detectBrowsers());
+
+// ── Launch Chrome via command ─────────────────────────────────────────────────
+
+ipcMain.handle('browser:launch', async (_event, port: number = 9222) => {
+  try {
+    const browsers = detectBrowsers();
+    const chrome = browsers.find(b => b.name === 'Google Chrome') || browsers[0];
+    const exe = chrome?.executablePath || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+
+    const PROFILE_BASE = 'C:\\chrome-automation-profile';
+    const profileDir = port === 9222 ? PROFILE_BASE : `${PROFILE_BASE}-${port}`;
+
+    if (!fs.existsSync(profileDir)) {
+      fs.mkdirSync(profileDir, { recursive: true });
+    }
+
+    const child = spawn(exe, [
+      `--remote-debugging-port=${port}`,
+      `--user-data-dir=${profileDir}`,
+    ], {
+      detached: true,
+      stdio: 'ignore',
+    });
+
+    child.unref();
+
+    return { success: true };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { success: false, error: message };
+  }
+});
 
 // ── Connect to running Chrome via CDP ─────────────────────────────────────────
 
