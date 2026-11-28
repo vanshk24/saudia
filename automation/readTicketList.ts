@@ -2,6 +2,7 @@ import ExcelJS from 'exceljs';
 import fs from 'fs';
 
 export interface TicketListEntry {
+  sNo: number;            // Serial number from S.NO column (or sequential index)
   ticketNo: string;       // Normalized digits only, e.g. "0652200824997"
   rawTicketNo: string;    // Original value as written in sheet
   lastName: string;       // Exact surname, e.g. "SAN PEDRO", "SABINO"
@@ -9,12 +10,30 @@ export interface TicketListEntry {
   origNo?: string;        // e.g. "281"
   travelClass?: string;   // e.g. "O", "Y"
   rowNumber: number;
+  isRed: boolean;         // True if row is highlighted in red (excluded from auto-fill)
 }
 
 export interface TicketListResult {
   entries: TicketListEntry[];
   byTicketNo: Map<string, TicketListEntry>;
   filePath: string;
+  activeCount: number;
+  redCount: number;
+}
+
+/**
+ * Checks if a cell has a red highlight fill (e.g. argb "00FF9999", "FFFF0000", "00FFC7CE").
+ */
+function isRedFill(cell: ExcelJS.Cell): boolean {
+  const fill = cell.fill;
+  if (!fill || fill.type !== 'pattern' || !fill.fgColor) return false;
+  const argb = (fill.fgColor.argb || '').toUpperCase();
+  if (!argb || argb.length < 6) return false;
+  const hex = argb.length === 8 ? argb.slice(2) : argb;
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  return !isNaN(r) && !isNaN(g) && !isNaN(b) && r >= 180 && (r - g) >= 45 && (r - b) >= 45;
 }
 
 /**
@@ -62,6 +81,8 @@ export async function readTicketList(filePath: string): Promise<TicketListResult
     entries: [],
     byTicketNo: new Map(),
     filePath,
+    activeCount: 0,
+    redCount: 0,
   };
 
   if (!filePath || !fs.existsSync(filePath)) {
@@ -79,6 +100,7 @@ export async function readTicketList(filePath: string): Promise<TicketListResult
   if (!worksheet) return result;
 
   let headerRowIdx = -1;
+  let sNoCol = -1;
   let ticketCol = -1;
   let lastNameCol = -1;
   let fullNameCol = -1;
@@ -93,7 +115,9 @@ export async function readTicketList(filePath: string): Promise<TicketListResult
 
     row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
       const val = String(cell.value || '').trim().toLowerCase();
-      if (/ticket(?:\s*no|\s*number)?|^tkt$|^tktt$/i.test(val)) {
+      if (/^s\.?\s*no\.?$/i.test(val)) {
+        sNoCol = colNumber;
+      } else if (/ticket(?:\s*no|\s*number)?|^tkt$|^tktt$/i.test(val)) {
         foundTicket = true;
         ticketCol = colNumber;
       } else if (/last\s*name|surname/i.test(val)) {
@@ -162,8 +186,22 @@ export async function readTicketList(filePath: string): Promise<TicketListResult
     const origNo = origNoCol !== -1 ? String(row.getCell(origNoCol).value || '').trim() : '';
     const travelClass = classCol !== -1 ? String(row.getCell(classCol).value || '').trim() : '';
 
+    // Parse S.No (fallback to sequential index if S.NO column not present)
+    let sNo = result.entries.length + 1;
+    if (sNoCol !== -1) {
+      const rawSNo = Number(row.getCell(sNoCol).value);
+      if (!isNaN(rawSNo) && rawSNo > 0) sNo = rawSNo;
+    }
+
+    // Check if any main cell in this row is highlighted in red
+    let rowIsRed = false;
+    row.eachCell({ includeEmpty: false }, (cell) => {
+      if (isRedFill(cell)) rowIsRed = true;
+    });
+
     if (normTicket && (lastName || fullName)) {
       const entry: TicketListEntry = {
+        sNo,
         ticketNo: normTicket,
         rawTicketNo: String(rawTicket || normTicket).trim(),
         lastName: lastName.toUpperCase(),
@@ -171,9 +209,15 @@ export async function readTicketList(filePath: string): Promise<TicketListResult
         origNo: origNo || undefined,
         travelClass: travelClass || undefined,
         rowNumber: r,
+        isRed: rowIsRed,
       };
 
       result.entries.push(entry);
+      if (rowIsRed) {
+        result.redCount++;
+      } else {
+        result.activeCount++;
+      }
       // Map by normalized ticket for fast lookup
       if (!result.byTicketNo.has(normTicket)) {
         result.byTicketNo.set(normTicket, entry);

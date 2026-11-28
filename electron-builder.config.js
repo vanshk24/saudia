@@ -1,10 +1,8 @@
-// EXTRACTION_ONLY=1 builds the extraction-only variant: a distinct product name
-// and appId so it installs side-by-side with the full app on the same PC.
-const EXTRACTION_ONLY = process.env.EXTRACTION_ONLY === '1';
-const PRODUCT_NAME = EXTRACTION_ONLY ? 'Saudia Automation (Extraction Only)' : 'Saudia Automation';
+// Shin Chan Automation — standalone variant on branch feature/tab-autofill
+const PRODUCT_NAME = 'Shin Chan Automation';
 
 module.exports = {
-  appId: EXTRACTION_ONLY ? 'com.saudia.automation.extract' : 'com.saudia.automation',
+  appId: 'com.saudia.shinchan.automation',
   productName: PRODUCT_NAME,
   copyright: 'Copyright © 2025',
 
@@ -46,14 +44,14 @@ module.exports = {
         arch: ['x64'],
       },
     ],
-    icon: 'assets/icon.ico',
+    icon: 'assets/shinchan_icon.ico',
   },
 
   nsis: {
     oneClick: false,
     allowToChangeInstallationDirectory: true,
-    installerIcon: 'assets/icon.ico',
-    uninstallerIcon: 'assets/icon.ico',
+    installerIcon: 'assets/shinchan_icon.ico',
+    uninstallerIcon: 'assets/shinchan_icon.ico',
     createDesktopShortcut: true,
     createStartMenuShortcut: true,
     shortcutName: PRODUCT_NAME,

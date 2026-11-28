@@ -14,6 +14,7 @@ import {
   requestResume,
   requestStop,
 } from '../automation/runAutomation';
+import { fillOpenTabs, requestStopFill } from '../automation/tabFiller';
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -28,7 +29,8 @@ function createWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
     },
-    title: 'Saudia Automation',
+    title: 'Shin Chan Automation',
+    icon: path.join(__dirname, '../../assets/shinchan_icon.ico'),
     show: false,
   });
 
@@ -179,6 +181,26 @@ ipcMain.handle(
 ipcMain.on('automation:pause',  () => requestPause());
 ipcMain.on('automation:resume', () => requestResume());
 ipcMain.on('automation:stop',   () => requestStop());
+
+// ── Tab Auto-Fill run ─────────────────────────────────────────────────────────
+
+ipcMain.handle(
+  'tabfill:start',
+  async (event, config: { ticketListPath: string; startSNo: number }) => {
+    const send = (channel: string, data?: unknown) => {
+      if (!event.sender.isDestroyed()) event.sender.send(channel, data);
+    };
+
+    return fillOpenTabs(
+      config.ticketListPath,
+      config.startSNo,
+      (msg) => send('automation:log', msg),
+      (progress) => send('automation:progress', progress)
+    );
+  }
+);
+
+ipcMain.on('tabfill:stop', () => requestStopFill());
 
 // ── Open a file/folder in the OS default app ──────────────────────────────────
 

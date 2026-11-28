@@ -23,13 +23,16 @@ export interface AutomationSummary {
   outputPath:       string;
 }
 
-type RunState = 'idle' | 'running' | 'paused' | 'done' | 'stopped';
+type RunState = 'idle' | 'filling' | 'running' | 'paused' | 'done' | 'stopped';
 
-const Screen3: React.FC<Props> = ({ appState, onDone }) => {
+const Screen3: React.FC<Props> = ({ appState, setAppState, onDone }) => {
   const [runState, setRunState] = useState<RunState>('idle');
   const [current, setCurrent] = useState(0);
   const [total, setTotal] = useState(0);
   const [currentPnr, setCurrentPnr] = useState('');
+  const [startSNo, setStartSNo] = useState<number>(appState.fillStartSNo || 1);
+  const [fillBatchesDone, setFillBatchesDone] = useState(0);
+  const [lastBatchMessage, setLastBatchMessage] = useState<string | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
   const logsRef = useRef<string[]>([]);
   const logEndRef = useRef<HTMLDivElement>(null);
@@ -69,11 +72,53 @@ const Screen3: React.FC<Props> = ({ appState, onDone }) => {
     };
   }, [onDone]);
 
-  const handleStart = async () => {
+  const handleAutoFill = async () => {
+    if (!appState.ticketListPath) return;
+
+    setRunState('filling');
+    setLastBatchMessage(null);
+    setCurrent(0);
+    setTotal(0);
+    setCurrentPnr('');
+
+    try {
+      const res = await window.electronAPI.startTabFill({
+        ticketListPath: appState.ticketListPath,
+        startSNo: Math.max(1, startSNo || 1),
+      });
+
+      if (res.filledCount > 0) {
+        playCompletionChime();
+        setFillBatchesDone(b => b + 1);
+      }
+
+      if (res.nextSNo !== null) {
+        setStartSNo(res.nextSNo);
+        setAppState(prev => ({ ...prev, fillStartSNo: res.nextSNo! }));
+      }
+
+      setLastBatchMessage(
+        res.filledCount > 0
+          ? `🔔 Filled ${res.filledCount} tab(s) (skipped ${res.skippedRedCount} red). Next S.No.: ${res.nextSNo ?? 'Done'}`
+          : res.alreadyFilledTabs > 0
+          ? `ℹ️ All ${res.alreadyFilledTabs} open tab(s) are already filled. Open new Saudia tabs to fill more.`
+          : `⚠️ No empty Saudia homepage tabs found.`
+      );
+    } catch (err) {
+      addLog(`❌ Auto-Fill failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setRunState('idle');
+    }
+  };
+
+  const handleStopFill = () => {
+    window.electronAPI.stopTabFill();
+    addLog('🛑 Stop requested for Auto-Fill — finishing current tab…');
+  };
+
+  const handleStartExtraction = async () => {
     if (!appState.excelTemplatePath || !appState.outputFolderPath) return;
 
-    setLogs([]);
-    logsRef.current = [];
     setCurrent(0);
     setTotal(appState.tabCount);
     setRunState('running');
@@ -110,20 +155,84 @@ const Screen3: React.FC<Props> = ({ appState, onDone }) => {
     <div className="screen screen-wide">
       <div className="screen-header">
         <div className="logo">✈</div>
-        <h1>Saudia Automation</h1>
-        <p className="step-label">Step 3 of 4 — Running Automation</p>
+        <h1>Shin Chan Automation</h1>
+        <p className="step-label">Step 3 of 4 — Auto-Fill Tabs &amp; Extract Data</p>
         <span className="port-badge">Port {appState.port}</span>
+      </div>
+
+      {/* Auto-Fill Control Card */}
+      <div className="card" style={{ marginBottom: '12px', padding: '14px 18px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: '14px', color: '#f8fafc', marginBottom: '2px' }}>
+              ⚡ Tab Auto-Filler (Manage Booking Forms)
+            </div>
+            <div style={{ fontSize: '12px', color: '#94a3b8' }}>
+              {appState.ticketListPath
+                ? `Reference list loaded: ${appState.ticketListActiveCount} active, ${appState.ticketListRedCount} red skipped`
+                : 'No reference ticket list loaded (go back to Step 1 to add one)'}
+            </div>
+            {lastBatchMessage && (
+              <div style={{ fontSize: '12px', color: '#4ade80', marginTop: '4px', fontWeight: 500 }}>
+                {lastBatchMessage}
+              </div>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#cbd5e1' }}>
+              <span>Start S.No.:</span>
+              <input
+                type="number"
+                min={1}
+                value={startSNo}
+                disabled={runState === 'filling' || runState === 'running'}
+                onChange={e => {
+                  const v = Math.max(1, parseInt(e.target.value, 10) || 1);
+                  setStartSNo(v);
+                  setAppState(prev => ({ ...prev, fillStartSNo: v }));
+                }}
+                style={{
+                  width: '70px',
+                  padding: '6px 8px',
+                  borderRadius: '6px',
+                  border: '1px solid #475569',
+                  background: '#0f172a',
+                  color: '#f8fafc',
+                  fontSize: '13px',
+                  fontWeight: 600,
+                  textAlign: 'center',
+                }}
+              />
+            </label>
+
+            {runState === 'filling' ? (
+              <button className="btn btn-danger" onClick={handleStopFill}>
+                ⏹ Stop Filling
+              </button>
+            ) : (
+              <button
+                className={`btn btn-primary ${!appState.ticketListPath || runState === 'running' ? 'btn-disabled' : ''}`}
+                disabled={!appState.ticketListPath || runState === 'running'}
+                onClick={handleAutoFill}
+              >
+                {fillBatchesDone > 0 ? `⚡ Fill Next Batch (S.No. ${startSNo})` : '⚡ Auto-Fill Open Tabs'}
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Progress area */}
       <div className="card progress-card">
         <div className="progress-meta">
           <span className="progress-label">
-            {runState === 'idle'    && 'Ready to start'}
-            {runState === 'running' && (currentPnr ? `Processing: ${currentPnr.slice(0, 60)}…` : 'Processing…')}
+            {runState === 'idle'    && 'Ready — Auto-fill tabs or Start Extraction'}
+            {runState === 'filling' && (currentPnr ? `Auto-Filling: ${currentPnr}` : 'Auto-Filling open tabs…')}
+            {runState === 'running' && (currentPnr ? `Extracting: ${currentPnr.slice(0, 60)}…` : 'Extracting…')}
             {runState === 'paused'  && 'Paused'}
-            {runState === 'done'    && 'Automation complete'}
-            {runState === 'stopped' && 'Automation stopped'}
+            {runState === 'done'    && 'Extraction complete'}
+            {runState === 'stopped' && 'Stopped'}
           </span>
           <span className="progress-count">
             {current} / {total || appState.tabCount || 0} tabs
@@ -143,20 +252,32 @@ const Screen3: React.FC<Props> = ({ appState, onDone }) => {
       {/* Live log */}
       <div className="card log-card">
         <div className="log-header">
-          Live Log
-          <button
-            className="btn-copy-log"
-            title="Copy all log lines to clipboard"
-            onClick={() => {
-              navigator.clipboard.writeText(logs.join('\n')).catch(() => {});
-            }}
-          >
-            📋 Copy Log
-          </button>
+          Live Log (S.No. &amp; Tab Activity)
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button
+              className="btn-copy-log"
+              title="Clear log window"
+              onClick={() => {
+                setLogs([]);
+                logsRef.current = [];
+              }}
+            >
+              🗑 Clear
+            </button>
+            <button
+              className="btn-copy-log"
+              title="Copy all log lines to clipboard"
+              onClick={() => {
+                navigator.clipboard.writeText(logs.join('\n')).catch(() => {});
+              }}
+            >
+              📋 Copy Log
+            </button>
+          </div>
         </div>
         <div className="log-body">
           {logs.length === 0 && (
-            <span className="log-empty">Log output will appear here when automation starts…</span>
+            <span className="log-empty">Log output will appear here when Auto-Fill or Extraction starts…</span>
           )}
           {logs.map((line, i) => (
             <div key={i} className={`log-line ${getLogClass(line)}`}>
@@ -171,8 +292,8 @@ const Screen3: React.FC<Props> = ({ appState, onDone }) => {
       <div className="screen-footer footer-split">
         <div className="control-group">
           {runState === 'idle' && (
-            <button className="btn btn-primary" onClick={handleStart}>
-              ▶ Start Automation
+            <button className="btn btn-primary" onClick={handleStartExtraction}>
+              ▶ Start Extraction Automation
             </button>
           )}
           {runState === 'running' && (
@@ -240,8 +361,8 @@ function playCompletionChime(): void {
 
 function getLogClass(line: string): string {
   if (line.includes('❌') || line.includes('FAIL') || line.includes('ERROR')) return 'log-error';
-  if (line.includes('⚠️') || line.includes('WARNING')) return 'log-warn';
-  if (line.includes('✅') || line.includes('Done')) return 'log-success';
+  if (line.includes('⚠️') || line.includes('WARNING') || line.includes('⏭️')) return 'log-warn';
+  if (line.includes('✅') || line.includes('Done') || line.includes('🔔')) return 'log-success';
   if (line.startsWith('──') || line.startsWith('══')) return 'log-divider';
   return '';
 }

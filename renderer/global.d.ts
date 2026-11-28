@@ -19,7 +19,13 @@ declare global {
       parseBookingList: (filePath: string) => Promise<{ pnr: string; lastName: string }[]>;
 
       // Reference Ticket list (Ticket No + Surname cross-reference)
-      parseTicketList: (filePath: string) => Promise<{ entries: any[]; byTicketNo: any; filePath: string }>;
+      parseTicketList: (filePath: string) => Promise<{
+        entries: any[];
+        byTicketNo: any;
+        filePath: string;
+        activeCount?: number;
+        redCount?: number;
+      }>;
 
       // Browser
       detectBrowsers: () => Promise<{ name: string; executablePath: string; icon: string; userDataDir: string }[]>;
@@ -38,6 +44,18 @@ declare global {
       pauseAutomation:  () => void;
       resumeAutomation: () => void;
       stopAutomation:   () => void;
+
+      // Tab Auto-Fill
+      startTabFill: (config: { ticketListPath: string; startSNo: number }) => Promise<{
+        filledCount: number;
+        skippedRedCount: number;
+        alreadyFilledTabs: number;
+        lastFilledSNo: number | null;
+        nextSNo: number | null;
+        completedAllTickets: boolean;
+        stopped: boolean;
+      }>;
+      stopTabFill: () => void;
 
       // Shell
       openPath: (filePath: string) => Promise<void>;

@@ -46,6 +46,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   resumeAutomation: (): void => ipcRenderer.send('automation:resume'),
   stopAutomation:   (): void => ipcRenderer.send('automation:stop'),
 
+  // ── Tab Auto-Fill ──────────────────────────────────────────────────────────
+  startTabFill: (config: { ticketListPath: string; startSNo: number }): Promise<import('../automation/tabFiller').TabFillResult> =>
+    ipcRenderer.invoke('tabfill:start', config),
+  stopTabFill: (): void => ipcRenderer.send('tabfill:stop'),
+
   // ── Shell ──────────────────────────────────────────────────────────────────
   openPath: (filePath: string): Promise<void> =>
     ipcRenderer.invoke('shell:openPath', filePath),

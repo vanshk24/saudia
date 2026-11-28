@@ -93,7 +93,7 @@ const Screen2: React.FC<Props> = ({ appState, setAppState, onBack, onNext }) => 
     <div className="screen">
       <div className="screen-header">
         <div className="logo">✈</div>
-        <h1>Saudia Automation</h1>
+        <h1>Shin Chan Automation</h1>
         <p className="step-label">Step 2 of 4 — Connect Browser</p>
       </div>
 

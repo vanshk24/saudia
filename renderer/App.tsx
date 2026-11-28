@@ -12,6 +12,9 @@ export type AppState = {
   runMode: 'fresh' | 'append';
   ticketListPath: string | null;
   ticketListCount: number;
+  ticketListActiveCount: number;
+  ticketListRedCount: number;
+  fillStartSNo: number;
   bookingListPath: string | null;
   bookingCount: number;
   browserConnected: boolean;
@@ -30,6 +33,9 @@ const App: React.FC = () => {
     runMode: 'fresh',
     ticketListPath: null,
     ticketListCount: 0,
+    ticketListActiveCount: 0,
+    ticketListRedCount: 0,
+    fillStartSNo: 1,
     bookingListPath: null,
     bookingCount: 0,
     browserConnected: false,
