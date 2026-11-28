@@ -70,6 +70,7 @@ const App: React.FC = () => {
         <Screen3
           appState={appState}
           setAppState={setAppState}
+          onBack={() => goToScreen(2)}
           onDone={(summary: AutomationSummary, logs: string[]) => {
             setAppState(prev => ({ ...prev, automationSummary: summary, logs }));
             goToScreen(4);

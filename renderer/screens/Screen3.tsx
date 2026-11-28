@@ -4,6 +4,7 @@ import { AppState } from '../App';
 type Props = {
   appState: AppState;
   setAppState: React.Dispatch<React.SetStateAction<AppState>>;
+  onBack: () => void;
   onDone: (summary: AutomationSummary, logs: string[]) => void;
 };
 
@@ -25,7 +26,7 @@ export interface AutomationSummary {
 
 type RunState = 'idle' | 'filling' | 'running' | 'paused' | 'done' | 'stopped';
 
-const Screen3: React.FC<Props> = ({ appState, setAppState, onDone }) => {
+const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => {
   const [runState, setRunState] = useState<RunState>('idle');
   const [current, setCurrent] = useState(0);
   const [total, setTotal] = useState(0);
@@ -290,6 +291,13 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onDone }) => {
 
       {/* Controls */}
       <div className="screen-footer footer-split">
+        <button
+          className="btn btn-outline"
+          onClick={onBack}
+          disabled={runState === 'running' || runState === 'filling'}
+        >
+          ← Back
+        </button>
         <div className="control-group">
           {runState === 'idle' && (
             <button className="btn btn-primary" onClick={handleStartExtraction}>
