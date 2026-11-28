@@ -1,6 +1,7 @@
 import { getSaudiaPages, SaudiaPage } from './browserManager';
 import { extractTabData, PauseCheckFn, submitManageBooking, waitForBookingPage } from './saudiaBot';
 import { readBookingList, BookingEntry } from './readBookingList';
+import { readTicketList, TicketListResult } from './readTicketList';
 import { ExcelWriter, makeOutputPath } from './writeExcel';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -9,6 +10,8 @@ export interface AutomationConfig {
   excelTemplatePath: string;
   outputFolderPath:  string;
   fileCode:          string;
+  runMode?:          'fresh' | 'append';
+  ticketListPath?:   string | null;   // Reference ticket list for exact surnames and fuzzy matching
   bookingListPath?:  string | null;   // PNR + surname input; when set, the two-phase fill flow runs
 }
 
@@ -75,18 +78,35 @@ export async function runAutomation(
   _pauseRequested = false;
   _stopRequested  = false;
 
-  // ── Create Excel output file ────────────────────────────────────────────────
+  // ── Create or open Excel output file ────────────────────────────────────────
   const outputPath = makeOutputPath(config.outputFolderPath, config.fileCode);
   const writer     = new ExcelWriter(outputPath);
 
   try {
-    await writer.init(config.excelTemplatePath, config.fileCode);
-    log(`📄 Output file created: ${outputPath}`);
+    const runMode = config.runMode || 'fresh';
+    const initRes = await writer.init(config.excelTemplatePath, config.fileCode, runMode);
+    if (runMode === 'append') {
+      log(`📄 Output file opened in APPEND mode: resuming from S.No. ${initRes.resumedFromSerial} (Row ${initRes.resumedFromRow})`);
+    } else {
+      log(`📄 Output file created: ${outputPath}`);
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    log(`❌ Failed to create output file: ${msg}`);
+    log(`❌ Failed to initialize output file: ${msg}`);
     onDone({ totalProcessed: 0, successCount: 0, noPassportCount: 0, failedCount: 0, failedPnrs: [], failedTabEntries: [], outputPath });
     return;
+  }
+
+  // ── Load optional Reference Ticket List ──────────────────────────────────────
+  let ticketList: TicketListResult | null = null;
+  if (config.ticketListPath) {
+    try {
+      log(`📋 Loading reference ticket list: ${config.ticketListPath}`);
+      ticketList = await readTicketList(config.ticketListPath);
+      log(`   ✓ Loaded ${ticketList.entries.length} reference ticket entries`);
+    } catch (err) {
+      log(`   ⚠️ Failed to load reference ticket list: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   // ── Connect to browser and get Saudia Page objects ───────────────────────
@@ -239,7 +259,7 @@ export async function runAutomation(
     let passengers: Awaited<ReturnType<typeof extractTabData>>;
     let tabFailReason = '';
     try {
-      passengers = await extractTabData(tab, log, pauseCheck, effectiveUrl, entry?.pnr);
+      passengers = await extractTabData(tab, log, pauseCheck, effectiveUrl, entry?.pnr, ticketList);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       log(`❌ Tab extraction crashed: ${msg}`);

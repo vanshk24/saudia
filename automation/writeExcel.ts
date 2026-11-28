@@ -30,11 +30,50 @@ export class ExcelWriter {
   }
 
   /**
-   * Copies the template to outputPath, loads it, clears all old data rows
-   * (keeps row 2 headers), writes fileCode into row 1, then saves.
+   * Initializes the ExcelWriter in either 'fresh' or 'append' mode.
+   * - fresh: copies the template to outputPath, clears old data rows, sets S.No.=1, nextRow=3.
+   * - append: opens existing output file, finds the last data row and highest S.No.,
+   *           and continues writing sequentially from the next row.
    */
-  async init(templatePath: string, fileCode: string): Promise<void> {
-    // Always copy fresh template so the title / header formatting is preserved
+  async init(
+    templatePath: string,
+    fileCode: string,
+    mode: 'fresh' | 'append' = 'fresh'
+  ): Promise<{ resumedFromSerial: number; resumedFromRow: number }> {
+    if (mode === 'append' && fs.existsSync(this.outputPath)) {
+      // Load existing output file directly
+      await this.workbook.xlsx.readFile(this.outputPath);
+      this.worksheet =
+        this.workbook.getWorksheet('Sheet1') ??
+        this.workbook.getWorksheet(1) ??
+        this.workbook.addWorksheet('Sheet1');
+
+      // Find the last row with actual data
+      let lastDataRow = DATA_START_ROW - 1;
+      let highestSerial = 0;
+
+      for (let r = DATA_START_ROW; r <= this.worksheet.rowCount; r++) {
+        const row = this.worksheet.getRow(r);
+        const sNoVal = row.getCell(1).value;
+        const pnrVal = row.getCell(2).value;
+        const nameVal = row.getCell(10).value;
+
+        // If row has any key cell populated
+        if (sNoVal !== null && sNoVal !== undefined && sNoVal !== '') {
+          const num = Number(sNoVal);
+          if (!isNaN(num) && num > highestSerial) highestSerial = num;
+          lastDataRow = r;
+        } else if ((pnrVal || nameVal) && r > lastDataRow) {
+          lastDataRow = r;
+        }
+      }
+
+      this.serial  = highestSerial > 0 ? highestSerial + 1 : (lastDataRow - DATA_START_ROW + 2);
+      this.nextRow = lastDataRow + 1;
+      return { resumedFromSerial: this.serial, resumedFromRow: this.nextRow };
+    }
+
+    // Fresh mode (or append when output file doesn't exist yet):
     if (fs.existsSync(templatePath)) {
       fs.copyFileSync(templatePath, this.outputPath);
     }
@@ -64,6 +103,7 @@ export class ExcelWriter {
     this.serial  = 1;
 
     await this.save();
+    return { resumedFromSerial: 1, resumedFromRow: DATA_START_ROW };
   }
 
   /** Writes one passenger row immediately and saves. */
@@ -91,8 +131,25 @@ export class ExcelWriter {
 
     const row = this.worksheet.getRow(this.nextRow);
     values.forEach((val, i) => {
-      row.getCell(i + 1).value = val;
+      const cell = row.getCell(i + 1);
+      cell.value = val;
+
+      // Highlight row if matched via fuzzy tolerance (1-2 digit discrepancy)
+      if (pax.isFuzzy) {
+        cell.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: 'FFFFF3C4' }, // warm soft pastel yellow
+        };
+      }
     });
+
+    if (pax.isFuzzy && pax.fuzzyNote) {
+      const lnCell = row.getCell(3);
+      lnCell.note = `${pax.fuzzyNote}${pax.origNo ? ` [Orig.No: ${pax.origNo}]` : ''}`;
+      const tktCell = row.getCell(13);
+      tktCell.note = `${pax.fuzzyNote}${pax.origNo ? ` [Orig.No: ${pax.origNo}]` : ''}`;
+    }
 
     row.commit();
     this.nextRow++;

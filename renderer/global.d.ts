@@ -18,6 +18,9 @@ declare global {
       // Booking list (PNR + surname input file)
       parseBookingList: (filePath: string) => Promise<{ pnr: string; lastName: string }[]>;
 
+      // Reference Ticket list (Ticket No + Surname cross-reference)
+      parseTicketList: (filePath: string) => Promise<{ entries: any[]; byTicketNo: any; filePath: string }>;
+
       // Browser
       detectBrowsers: () => Promise<{ name: string; executablePath: string; icon: string; userDataDir: string }[]>;
       launchBrowser:  (port: number) => Promise<{ success: boolean; error?: string }>;
@@ -28,6 +31,8 @@ declare global {
         excelTemplatePath: string;
         outputFolderPath: string;
         fileCode: string;
+        runMode?: 'fresh' | 'append';
+        ticketListPath?: string | null;
         bookingListPath?: string | null;
       }) => Promise<{ success: boolean }>;
       pauseAutomation:  () => void;

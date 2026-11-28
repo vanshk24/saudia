@@ -10,6 +10,6 @@
     "rootDir": ".",
     "outDir": "./dist"
   },
-  "include": ["electron/**/*"],
+  "include": ["electron/**/*", "automation/**/*"],
   "exclude": ["node_modules", "dist"]
 }

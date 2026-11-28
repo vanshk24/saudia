@@ -9,6 +9,9 @@ export type AppState = {
   fileCode: string;
   excelTemplatePath: string | null;
   outputFolderPath: string | null;
+  runMode: 'fresh' | 'append';
+  ticketListPath: string | null;
+  ticketListCount: number;
   bookingListPath: string | null;
   bookingCount: number;
   browserConnected: boolean;
@@ -24,6 +27,9 @@ const App: React.FC = () => {
     fileCode: '',
     excelTemplatePath: null,
     outputFolderPath: null,
+    runMode: 'fresh',
+    ticketListPath: null,
+    ticketListCount: 0,
     bookingListPath: null,
     bookingCount: 0,
     browserConnected: false,

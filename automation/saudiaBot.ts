@@ -1,4 +1,6 @@
 import type { Page, Locator } from 'playwright-core';
+import type { TicketListResult } from './readTicketList';
+import { resolvePassengerLastName } from './ticketMatcher';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -19,6 +21,10 @@ export interface PassengerData {
   passportNumber: string;
   status:         'done' | 'no-passport' | 'skipped';
   skipReason:     string;
+  isFuzzy?:       boolean;
+  fuzzyNote?:     string;
+  origNo?:        string;
+  matchSource?:   'ticket-exact' | 'ticket-fuzzy' | 'modal' | 'fallback';
 }
 
 export type LogFn = (msg: string) => void;
@@ -464,7 +470,8 @@ export async function extractTabData(
   log: LogFn,
   pauseCheck: PauseCheckFn = NO_PAUSE,
   knownUrl?: string,         // URL from HTTP scan — avoids evaluate() before bringToFront
-  knownPnr?: string          // PNR typed into the Manage form — reliable fallback
+  knownPnr?: string,         // PNR typed into the Manage form — reliable fallback
+  ticketList?: TicketListResult | null
 ): Promise<PassengerData[]> {
   // Use the known URL from HTTP scan if provided (always correct).
   // Only fall back to page.url() / evaluate() if no knownUrl was supplied.
@@ -499,7 +506,7 @@ export async function extractTabData(
     flights.forEach((f, i) => log(`   Leg ${i + 1}: ${f.date}  ${f.from} → ${f.to}`));
 
     // ── Passengers ────────────────────────────────────────────────────────────
-    const passengers = await extractAllPassengers(page, pnr, flights, log, pauseCheck);
+    const passengers = await extractAllPassengers(page, pnr, flights, log, pauseCheck, ticketList);
     log(`👥 Passengers extracted: ${passengers.length}`);
 
     return passengers;
@@ -1012,7 +1019,8 @@ async function extractAllPassengers(
   pnr:        string,
   flights:    FlightLeg[],
   log:        LogFn,
-  pauseCheck: PauseCheckFn = NO_PAUSE
+  pauseCheck: PauseCheckFn = NO_PAUSE,
+  ticketList?: TicketListResult | null
 ): Promise<PassengerData[]> {
   const results: PassengerData[] = [];
 
@@ -1120,7 +1128,21 @@ async function extractAllPassengers(
         for (const r of results) if (!r.pnr) r.pnr = bookingRef;
       }
 
-      const resolvedLastName = lastName || parseLastName(fullName || name);
+      // ── MATCH ENGINE: Resolve Last Name & Reference Sheet Metadata ────────
+      const match = resolvePassengerLastName(ticketNumber, fullName || name, lastName, ticketList);
+      const resolvedLastName = match.lastName;
+      const finalTravelClass = travelClass || match.travelClass || '';
+
+      if (match.source === 'ticket-exact') {
+        log(`   🎯 Ticket list exact match: Last Name="${resolvedLastName}"${match.origNo ? ` (Orig.No: ${match.origNo})` : ''}`);
+      } else if (match.source === 'ticket-fuzzy') {
+        log(`   ⚠️ Ticket list fuzzy match: Last Name="${resolvedLastName}" — ${match.fuzzyNote}`);
+      } else if (match.source === 'modal') {
+        log(`   📝 Modal extracted: Last Name="${resolvedLastName}"`);
+      } else {
+        log(`   ℹ️ Fallback parser: Last Name="${resolvedLastName}"`);
+      }
+
       const status: PassengerData['status'] = passportNumber ? 'done' : 'no-passport';
 
       results.push({
@@ -1129,14 +1151,18 @@ async function extractAllPassengers(
         lastName:       resolvedLastName,
         flights,
         ffNumber,
-        travelClass,
+        travelClass:    finalTravelClass,
         ticketNumber,
         passportNumber,
         status,
         skipReason: '',
+        isFuzzy:        match.isFuzzy,
+        fuzzyNote:      match.fuzzyNote,
+        origNo:         match.origNo,
+        matchSource:    match.source,
       });
 
-      log(`   ✅ ${fullName || name} | ticket: ${ticketNumber || 'n/a'} | PP: ${passportNumber ? '***' + passportNumber.slice(-3) : 'none'} | class: ${travelClass || 'n/a'}`);
+      log(`   ✅ ${fullName || name} | ticket: ${ticketNumber || 'n/a'} | PP: ${passportNumber ? '***' + passportNumber.slice(-3) : 'none'} | class: ${finalTravelClass || 'n/a'}`);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       let reason = errMsg;
@@ -2030,7 +2056,7 @@ async function closeTopModal(page: Page, log: LogFn): Promise<void> {
  * Rule: Word 1 = First Name, all remaining words (2, 3, or more words) = Last Name.
  * If only 1 word is present, it is returned as the Last Name.
  */
-function parseLastName(fullName: string): string {
+export function parseLastName(fullName: string): string {
   // Strip any known title prefix before taking the remaining words
   const titleStripRe = new RegExp(`^(?:${TITLE_PATTERN})\\.?\\s+`, 'i');
   const stripped = fullName.replace(titleStripRe, '').trim();

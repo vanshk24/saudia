@@ -123,9 +123,27 @@ Note: the codebase also contains a separate auto-fill capability (`submitManageB
 
 ## Status & Version History
 
-Current package.json version: `1.1.7`
+Current package.json version: `1.1.8`
 
 ### Changelog / Version Tracking:
+- **v1.1.8**:
+  - **Dual-Key Reference Ticket List Engine**:
+    - New `readTicketList.ts` parser reading `TICKET NO`, `LAST NAME`, `FULL NAME`, `ORIG.NO`, and `CLASS`.
+    - Block-letter intelligence (`extractBlockLetterSurname`): detects leading ALL-CAPS words in `FULL NAME` to confirm complex compound surnames (e.g. `SAN PEDRO Jollie` -> `SAN PEDRO`).
+    - 4-tier decision matching in `ticketMatcher.ts`:
+      1. Exact 13-digit ticket match (100% confidence).
+      2. Fuzzy ticket match (1-2 digit discrepancy) with mandatory on-screen Full Name cross-checking to prevent false positives.
+      3. Modal extracted surname (from active form input).
+      4. Name parser fallback.
+  - **Excel Row Highlighting for Fuzzy Discrepancies**:
+    - Fuzzy-matched rows automatically highlighted in warm soft pastel yellow (`#FFFFF3C4`).
+    - Col 3 (Last Name) and Col 13 (Ticket No) receive cell tooltips with the exact mismatch details and `ORIG.NO`.
+  - **Fresh Start vs. Continue (Append) Mode**:
+    - Added mode selector on Screen 1: `Fresh Start` vs `Continue / Append`.
+    - In `Continue / Append` mode, `ExcelWriter` opens the existing file, detects the last data row and highest `S.No.`, and appends new batches seamlessly without overwriting.
+    - Eliminates the need to manually copy-paste or merge multiple batch files when processing 300+ tickets.
+  - **Screen 1 Reference Ticket List Picker**:
+    - Added optional file picker with badge indicator and entry count.
 - **v1.1.7**:
   - **1-Click Chrome Auto-Launch**:
     - Added `🚀 Launch Chrome` button on Screen 2 directly next to the port input and command box.

@@ -5,6 +5,7 @@ import { spawn } from 'child_process';
 import { readWordFile } from '../automation/readWord';
 import { groupPassengers } from '../automation/groupPassengers';
 import { readBookingList } from '../automation/readBookingList';
+import { readTicketList } from '../automation/readTicketList';
 import { detectBrowsers } from './browserDetect';
 import { connectToBrowser } from '../automation/browserManager';
 import {
@@ -88,6 +89,12 @@ ipcMain.handle('bookinglist:parse', async (_event, filePath: string) => {
   return readBookingList(filePath);
 });
 
+// ── Reference Ticket List parsing ───────────────────────────────────────────
+
+ipcMain.handle('ticketlist:parse', async (_event, filePath: string) => {
+  return readTicketList(filePath);
+});
+
 // ── Browser detection ─────────────────────────────────────────────────────────
 
 ipcMain.handle('browser:detect', () => detectBrowsers());
@@ -147,6 +154,8 @@ ipcMain.handle(
     excelTemplatePath: string;
     outputFolderPath: string;
     fileCode: string;
+    runMode?: 'fresh' | 'append';
+    ticketListPath?: string | null;
     bookingListPath?: string | null;
   }) => {
     const send = (channel: string, data?: unknown) => {

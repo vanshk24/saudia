@@ -82,6 +82,8 @@ const Screen3: React.FC<Props> = ({ appState, onDone }) => {
       excelTemplatePath: appState.excelTemplatePath,
       outputFolderPath: appState.outputFolderPath,
       fileCode: appState.fileCode,
+      runMode: appState.runMode,
+      ticketListPath: appState.ticketListPath,
       bookingListPath: appState.bookingListPath,
     });
   };

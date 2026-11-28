@@ -13,6 +13,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   parseBookingList: (filePath: string): Promise<import('../automation/readBookingList').BookingEntry[]> =>
     ipcRenderer.invoke('bookinglist:parse', filePath),
 
+  // ── Reference Ticket list (Ticket No + Surname cross-reference) ──────────────
+  parseTicketList: (filePath: string): Promise<import('../automation/readTicketList').TicketListResult> =>
+    ipcRenderer.invoke('ticketlist:parse', filePath),
+
   // ── Word parsing ───────────────────────────────────────────────────────────
   parseWordFile: (filePath: string): Promise<import('../automation/groupPassengers').ParseResult> =>
     ipcRenderer.invoke('word:parse', filePath),
@@ -32,6 +36,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     excelTemplatePath: string;
     outputFolderPath: string;
     fileCode: string;
+    runMode?: 'fresh' | 'append';
+    ticketListPath?: string | null;
     bookingListPath?: string | null;
   }): Promise<{ success: boolean }> =>
     ipcRenderer.invoke('automation:start', config),
