@@ -117,8 +117,8 @@ export interface SaudiaPage {
  * Matching uses CDP target IDs (via a temporary CDPSession per page).
  */
 export async function getSaudiaPages(): Promise<SaudiaPage[]> {
-  if (!_browser) {
-    _browser = await chromium.connectOverCDP(`http://127.0.0.1:${_port}`, { timeout: 90_000 });
+  if (!_browser || !_browser.isConnected()) {
+    _browser = await chromium.connectOverCDP(`http://127.0.0.1:${_port}`, { timeout: 180_000 });
   }
 
   const contexts = _browser.contexts();

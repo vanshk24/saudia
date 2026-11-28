@@ -34,6 +34,7 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
   const [startSNo, setStartSNo] = useState<number>(appState.fillStartSNo || 1);
   const [fillBatchesDone, setFillBatchesDone] = useState(0);
   const [lastBatchMessage, setLastBatchMessage] = useState<string | null>(null);
+  const [reconnecting, setReconnecting] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
   const logsRef = useRef<string[]>([]);
   const logEndRef = useRef<HTMLDivElement>(null);
@@ -86,6 +87,7 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
       const res = await window.electronAPI.startTabFill({
         ticketListPath: appState.ticketListPath,
         startSNo: Math.max(1, startSNo || 1),
+        port: appState.port,
       });
 
       if (res.filledCount > 0) {
@@ -109,6 +111,27 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
       addLog(`❌ Auto-Fill failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setRunState('idle');
+    }
+  };
+
+  const handleReconnect = async () => {
+    setReconnecting(true);
+    try {
+      const res = await window.electronAPI.connectBrowser(appState.port);
+      if (res.success) {
+        setAppState(prev => ({
+          ...prev,
+          browserConnected: true,
+          tabCount: res.tabCount,
+        }));
+        addLog(`🔄 Reconnected on port ${appState.port}: ${res.tabCount} tab(s) detected.`);
+      } else {
+        addLog(`❌ Reconnect failed: ${res.error || 'Could not reach Chrome'}`);
+      }
+    } catch (err) {
+      addLog(`❌ Reconnect error: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setReconnecting(false);
     }
   };
 
@@ -158,7 +181,18 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
         <div className="logo">✈</div>
         <h1>Shin Chan Automation</h1>
         <p className="step-label">Step 3 of 4 — Auto-Fill Tabs &amp; Extract Data</p>
-        <span className="port-badge">Port {appState.port}</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <span className="port-badge">Port {appState.port} • {appState.tabCount} tabs</span>
+          <button
+            className="btn btn-outline"
+            style={{ padding: '4px 10px', fontSize: '12px' }}
+            onClick={handleReconnect}
+            disabled={reconnecting || runState === 'filling' || runState === 'running'}
+            title="Refresh tab list after opening new tabs in Chrome"
+          >
+            {reconnecting ? '⏳ Reconnecting…' : '🔄 Reconnect Tabs'}
+          </button>
+        </div>
       </div>
 
       {/* Auto-Fill Control Card */}

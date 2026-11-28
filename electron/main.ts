@@ -186,7 +186,7 @@ ipcMain.on('automation:stop',   () => requestStop());
 
 ipcMain.handle(
   'tabfill:start',
-  async (event, config: { ticketListPath: string; startSNo: number }) => {
+  async (event, config: { ticketListPath: string; startSNo: number; port?: number }) => {
     const send = (channel: string, data?: unknown) => {
       if (!event.sender.isDestroyed()) event.sender.send(channel, data);
     };
@@ -195,7 +195,8 @@ ipcMain.handle(
       config.ticketListPath,
       config.startSNo,
       (msg) => send('automation:log', msg),
-      (progress) => send('automation:progress', progress)
+      (progress) => send('automation:progress', progress),
+      config.port
     );
   }
 );

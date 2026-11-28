@@ -46,7 +46,7 @@ declare global {
       stopAutomation:   () => void;
 
       // Tab Auto-Fill
-      startTabFill: (config: { ticketListPath: string; startSNo: number }) => Promise<{
+      startTabFill: (config: { ticketListPath: string; startSNo: number; port?: number }) => Promise<{
         filledCount: number;
         skippedRedCount: number;
         alreadyFilledTabs: number;

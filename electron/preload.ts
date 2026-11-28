@@ -47,7 +47,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   stopAutomation:   (): void => ipcRenderer.send('automation:stop'),
 
   // ── Tab Auto-Fill ──────────────────────────────────────────────────────────
-  startTabFill: (config: { ticketListPath: string; startSNo: number }): Promise<import('../automation/tabFiller').TabFillResult> =>
+  startTabFill: (config: { ticketListPath: string; startSNo: number; port?: number }): Promise<import('../automation/tabFiller').TabFillResult> =>
     ipcRenderer.invoke('tabfill:start', config),
   stopTabFill: (): void => ipcRenderer.send('tabfill:stop'),
 

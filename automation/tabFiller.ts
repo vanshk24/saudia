@@ -1,5 +1,5 @@
 import { Page } from 'playwright-core';
-import { getSaudiaPages } from './browserManager';
+import { connectToBrowser, getSaudiaPages } from './browserManager';
 import { readTicketList, TicketListEntry } from './readTicketList';
 
 export interface TabFillResult {
@@ -62,22 +62,32 @@ async function classifyTab(page: Page): Promise<'eligible' | 'already-filled' | 
  * Ensures the "Manage" tab is open on a Saudia homepage tab.
  */
 async function openManageTab(page: Page): Promise<boolean> {
+  await page.bringToFront().catch(() => {});
+
   const tktInput = page.locator('input[formcontrolname="eticketnum"]').first();
   if (await tktInput.isVisible({ timeout: 400 }).catch(() => false)) {
     return true;
   }
 
-  await page.evaluate(() => {
+  const clickedManage = await page.evaluate(() => {
     const el =
       document.getElementById('mat-tab-group-SaudiaWebApp0-label-1') ||
       Array.from(document.querySelectorAll('[role="tab"], [id*="-label-1"]')).find(
         e => (e.textContent || '').trim().toLowerCase() === 'manage'
       );
-    if (el) (el as HTMLElement).click();
-  }).catch(() => {});
+    if (el) {
+      (el as HTMLElement).click();
+      return true;
+    }
+    return false;
+  }).catch(() => false);
+
+  if (!clickedManage) {
+    return false;
+  }
 
   try {
-    await tktInput.waitFor({ state: 'visible', timeout: 6000 });
+    await tktInput.waitFor({ state: 'visible', timeout: 4000 });
     return true;
   } catch {
     return false;
@@ -115,9 +125,14 @@ export async function fillOpenTabs(
   ticketListPath: string,
   startSNo: number,
   log: LogFn,
-  progress: ProgressFn
+  progress: ProgressFn,
+  port?: number
 ): Promise<TabFillResult> {
   _stopFillRequested = false;
+
+  if (port) {
+    await connectToBrowser(port);
+  }
 
   const listResult = await readTicketList(ticketListPath);
   const allEntries = listResult.entries;
