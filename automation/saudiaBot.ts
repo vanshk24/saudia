@@ -943,8 +943,8 @@ async function getPassengerNamesFromBody(page: Page, log: LogFn): Promise<string
     const GARBAGE_RE = /^(?:View\s+extras|Add\s+frequent\s+flyer(?:\s+number)?|airline_seat[_a-z]*|add_circle|done_all|description|luggage|chevron_right|info)\s*/i;
 
     const addName = (n: string) => {
-      // Strip any garbage prefix that got captured
-      let name = n.replace(GARBAGE_RE, '').trim();
+      // Strip "seat(s) and extras unavailable" / "Extras are unavailable" and any garbage UI prefixes
+      let name = cleanPassengerName(n).replace(GARBAGE_RE, '').trim();
       // Strip "Edit\n", "number\n", "Update\n", "Child\n", "Adult\n", etc. line prefixes that bleed
       // from adjacent UI elements across line boundaries
       name = name.replace(/^(?:Edit|number|Update|Child|Adult|Infant|OFW)\s*[\n\r]+\s*/i, '');
@@ -1483,7 +1483,8 @@ async function extractFullName(card: Locator, log: LogFn): Promise<string> {
     // 1. Check direct passenger-name element inside card
     const h2El = card.locator('h2.passenger-name, .passenger-name:not(.passenger-type-label)').first();
     if ((await h2El.count().catch(() => 0)) > 0) {
-      const h2Text = (await h2El.innerText().catch(() => '')).trim();
+      const rawH2Text = (await h2El.innerText().catch(() => '')).trim();
+      const h2Text = cleanPassengerName(rawH2Text);
       if (h2Text && !BLOCKED_RE.test(h2Text)) {
         log(`   Name: ${h2Text}`);
         return h2Text;
@@ -1492,6 +1493,7 @@ async function extractFullName(card: Locator, log: LogFn): Promise<string> {
 
     let text = await card.innerText({ timeout: 1000 });
     // Strip UI garbage that can prefix or suffix the name
+    text = cleanPassengerName(text);
     text = text.replace(/(?:View\s+extras|Add\s+frequent\s+flyer\s+number|airline_seat[_a-z]*|add_circle|done_all|description|luggage|chevron_right|info)\s*/gi, ' ');
     // Format: "Mr. Ahmed Alameer · Adult" / "Mstr. Yaseen · Child" / "Prof. Smith · Adult"
     const m = text.match(TITLE_RE);
@@ -2052,14 +2054,33 @@ async function closeTopModal(page: Page, log: LogFn): Promise<void> {
 // ── Utility ───────────────────────────────────────────────────────────────────
 
 /**
+ * Strips Saudia UI banners ("seat and extras unavailable", "Extras are unavailable", etc.)
+ * and icon text that can bleed into passenger name elements.
+ */
+export function cleanPassengerName(raw: string): string {
+  if (!raw) return '';
+  const cleanedLines = raw
+    .replace(/seats?\s+and\s+extras\s+unavailable/gi, '')
+    .replace(/extras\s+are\s+unavailable/gi, '')
+    .replace(/seats?\s+(?:are\s+)?unavailable/gi, '')
+    .replace(/seat\s+selection\s+unavailable/gi, '')
+    .replace(/(?:View\s+extras|Add\s+frequent\s+flyer(?:\s+number)?|airline_seat[_a-z]*|add_circle|done_all|description|luggage|chevron_right|info)/gi, '')
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean);
+  return cleanedLines.join(' ').trim();
+}
+
+/**
  * Extracts the last name by stripping the title prefix and taking all words after the first name.
  * Rule: Word 1 = First Name, all remaining words (2, 3, or more words) = Last Name.
  * If only 1 word is present, it is returned as the Last Name.
  */
 export function parseLastName(fullName: string): string {
+  const cleaned = cleanPassengerName(fullName);
   // Strip any known title prefix before taking the remaining words
   const titleStripRe = new RegExp(`^(?:${TITLE_PATTERN})\\.?\\s+`, 'i');
-  const stripped = fullName.replace(titleStripRe, '').trim();
+  const stripped = cleaned.replace(titleStripRe, '').trim();
   const parts = stripped.split(/\s+/).filter(Boolean);
   if (parts.length <= 1) return parts[0] ?? '';
   return parts.slice(1).join(' ');

@@ -198,6 +198,17 @@ export async function runAutomation(
     let   effectiveUrl  = saudiaTabs[i].url;
     let   entry         = tabEntry[i] ?? null;
 
+    // Skip tabs still sitting on Saudia homepage when running extraction-only
+    if (!useBookingFlow) {
+      const liveUrl = (tab.url() || effectiveUrl || '').replace(/\?.*$/, '').replace(/\/+$/, '').toLowerCase();
+      if (liveUrl === 'https://www.saudia.com' || liveUrl === 'https://saudia.com') {
+        log(`⏭️ Tab ${i + 1} is still on Saudia homepage — skipped`);
+        current++;
+        onProgress({ current, total, currentPnr: 'Homepage (skipped)' });
+        continue;
+      }
+    }
+
     log(`\n══════════════════════════════════════════`);
     log(`📑 Tab ${i + 1} / ${total}${entry ? ` — PNR ${entry.pnr}` : ''}`);
 
