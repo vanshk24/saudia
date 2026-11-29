@@ -73,12 +73,13 @@ export function isSaudiaTabUrl(url: string): boolean {
  * deferred until automation starts.
  */
 export async function connectToBrowser(port: number = 9222): Promise<{ total: number; saudia: number }> {
+  // Only drop previous Playwright connection if switching ports or disconnected.
+  // Keeping _browser alive avoids slow CDP re-handshakes across 75+ tabs!
+  if (_port !== port || (_browser && !_browser.isConnected())) {
+    _browser = null;
+    _context = null;
+  }
   _port = port;
-
-  // Drop previous Playwright connection without calling .close()
-  // (.close() sends Browser.close CDP command which kills Chrome)
-  _browser = null;
-  _context = null;
 
   const targets = await fetchCdpJson('/json/list') as Array<{
     id: string; type: string; url: string; title: string; webSocketDebuggerUrl?: string;

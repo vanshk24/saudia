@@ -197,11 +197,11 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
         <div className="logo">✈</div>
         <h1>Shin Chan Automation</h1>
         <p className="step-label">Step 3 of 4 — Auto-Fill Tabs &amp; Extract Data</p>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <span className="port-badge">Port {appState.port} • {appState.tabCount} tabs</span>
+        <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px', marginTop: '8px', flexWrap: 'wrap' }}>
+          <span className="port-badge" style={{ marginTop: 0 }}>Port {appState.port} • {appState.tabCount} tabs</span>
           <button
             className="btn btn-outline"
-            style={{ padding: '4px 10px', fontSize: '12px' }}
+            style={{ padding: '4px 12px', fontSize: '12px' }}
             onClick={handleReconnect}
             disabled={reconnecting || deduping || runState === 'filling' || runState === 'running'}
             title="Refresh tab list after opening new tabs in Chrome"
@@ -210,7 +210,7 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
           </button>
           <button
             className="btn btn-outline"
-            style={{ padding: '4px 10px', fontSize: '12px' }}
+            style={{ padding: '4px 12px', fontSize: '12px' }}
             onClick={handleDedupe}
             disabled={deduping || reconnecting || runState === 'filling' || runState === 'running'}
             title="Close duplicate loaded booking tabs (keeps 1 tab per unique PNR)"

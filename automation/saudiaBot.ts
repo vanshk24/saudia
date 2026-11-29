@@ -1702,34 +1702,18 @@ async function extractEticket(
       }
     } catch { /* fall through to page-level */ }
 
-    if (!eticketLink) {
-      // Saudia uses a single-open accordion — only ONE card is expanded at a time.
-      // So there is always exactly ONE visible "View E-ticket & receipts" link,
-      // regardless of how many passengers there are.  Find the first visible one.
-      const allLinks = await page.locator('button.passenger-view-etickets, button:has-text("View E-ticket & receipts")').all();
-      for (const link of allLinks) {
-        if (await link.isVisible({ timeout: 400 }).catch(() => false)) {
-          eticketLink = link;
-          log('   E-ticket link: first visible on page (single-accordion strategy)');
-          break;
-        }
-      }
-    }
-
     // Recovery: the link is missing only because the card never expanded (the ▼
     // click can fail on some cards). Re-expand this passenger's card by clicking
-    // the name / chevron, then retry before giving up.
+    // the name / chevron, then retry within this card ONLY (never page-level,
+    // which would steal another passenger's ticket!).
     if (!eticketLink) {
       log('   ↻ E-ticket link not visible — re-expanding card and retrying');
       await ensureCardExpanded(page, card, passengerName, passengerIndex, log);
       await delay(200);
-      const retryLinks = await page.locator('button.passenger-view-etickets, button:has-text("View E-ticket & receipts")').all();
-      for (const link of retryLinks) {
-        if (await link.isVisible({ timeout: 500 }).catch(() => false)) {
-          eticketLink = link;
-          log('   ✓ E-ticket link appeared after re-expanding');
-          break;
-        }
+      const retryCardBtn = card.locator('button.passenger-view-etickets, button:has-text("View E-ticket & receipts")').first();
+      if (await retryCardBtn.isVisible({ timeout: 500 }).catch(() => false)) {
+        eticketLink = retryCardBtn;
+        log('   ✓ E-ticket link appeared within card after re-expanding');
       }
     }
 
@@ -2064,11 +2048,13 @@ export function cleanPassengerName(raw: string): string {
     .replace(/extras\s+are\s+unavailable/gi, '')
     .replace(/seats?\s+(?:are\s+)?unavailable/gi, '')
     .replace(/seat\s+selection\s+unavailable/gi, '')
+    .replace(/travel\s+insurance(?:\s+add)?(?:\s+available)?/gi, '')
+    .replace(/\bshield\b/gi, '')
     .replace(/(?:View\s+extras|Add\s+frequent\s+flyer(?:\s+number)?|airline_seat[_a-z]*|add_circle|done_all|description|luggage|chevron_right|info)/gi, '')
     .split(/\r?\n/)
-    .map(l => l.trim())
+    .map(l => l.trim().replace(/^(?:Edit|Update)\s+/i, '').trim())
     .filter(Boolean);
-  return cleanedLines.join(' ').trim();
+  return cleanedLines.join(' ').replace(/^(?:Edit|Update)\s+/i, '').trim();
 }
 
 /**
