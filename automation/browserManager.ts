@@ -106,6 +106,7 @@ export async function connectToBrowser(port: number = 9222): Promise<{ total: nu
 export interface SaudiaPage {
   page: Page;
   url:  string;   // from HTTP scan — always correct, never empty
+  targetId?: string;
 }
 
 /**
@@ -161,7 +162,7 @@ export async function getSaudiaPages(): Promise<SaudiaPage[]> {
       if (saudiaTabIds.has(targetId)) {
         const tab = tabById.get(targetId)!;
         pageTargetId.set(page, targetId);
-        result.push({ page, url: tab.url });
+        result.push({ page, url: tab.url, targetId });
       }
     } catch {
       // CDPSession failed — last-resort URL check

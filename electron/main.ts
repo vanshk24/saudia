@@ -14,7 +14,7 @@ import {
   requestResume,
   requestStop,
 } from '../automation/runAutomation';
-import { fillOpenTabs, requestStopFill } from '../automation/tabFiller';
+import { fillOpenTabs, requestStopFill, closeDuplicatePnrTabs } from '../automation/tabFiller';
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -202,6 +202,16 @@ ipcMain.handle(
 );
 
 ipcMain.on('tabfill:stop', () => requestStopFill());
+
+ipcMain.handle(
+  'tabfill:dedupe',
+  async (event, port: number) => {
+    const send = (channel: string, data?: unknown) => {
+      if (!event.sender.isDestroyed()) event.sender.send(channel, data);
+    };
+    return closeDuplicatePnrTabs(port, (msg) => send('automation:log', msg));
+  }
+);
 
 // ── Open a file/folder in the OS default app ──────────────────────────────────
 

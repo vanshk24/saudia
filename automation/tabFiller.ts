@@ -16,33 +16,49 @@ type LogFn = (msg: string) => void;
 type ProgressFn = (update: { current: number; total: number; currentPnr: string }) => void;
 
 let _stopFillRequested = false;
+const _filledTargetIds = new Set<string>();
 
 export function requestStopFill(): void {
   _stopFillRequested = true;
 }
 
+export function clearFilledTabHistory(): void {
+  _filledTargetIds.clear();
+}
+
 /**
  * Checks if a tab is already on a loaded booking details page (not homepage/manage form).
+ * Matches all Saudia booking URLs including managemybooking, manage-my-booking, trip-details.
  */
 function isLoadedBookingPage(url: string): boolean {
   const lower = url.toLowerCase();
   return (
+    lower.includes('managemybooking') ||
+    lower.includes('manage-my-booking') ||
     lower.includes('manage-booking') ||
     lower.includes('my-booking') ||
     lower.includes('booking-details') ||
+    lower.includes('trip-details') ||
     lower.includes('/manage/')
   );
 }
 
 /**
  * Checks if a tab is sitting on the homepage or Manage form with an EMPTY ticket input.
- * Returns 'eligible' | 'already-filled' | 'not-applicable'.
+ * Uses fast targetId & URL checks first (0ms) before touching Playwright evaluate.
  */
-async function classifyTab(page: Page): Promise<'eligible' | 'already-filled' | 'not-applicable'> {
+async function classifyTab(page: Page, knownUrl?: string, targetId?: string): Promise<'eligible' | 'already-filled' | 'not-applicable'> {
   try {
-    const url = page.url();
+    if (targetId && _filledTargetIds.has(targetId)) {
+      return 'already-filled';
+    }
+
+    const url = knownUrl || page.url();
     if (!url.toLowerCase().includes('saudia.com')) return 'not-applicable';
     if (isLoadedBookingPage(url)) return 'not-applicable';
+
+    const liveUrl = page.url();
+    if (liveUrl && isLoadedBookingPage(liveUrl)) return 'not-applicable';
 
     const existingVal = await page.evaluate(() => {
       const t = document.querySelector('input[formcontrolname="eticketnum"]') as HTMLInputElement | null;
@@ -50,6 +66,7 @@ async function classifyTab(page: Page): Promise<'eligible' | 'already-filled' | 
     }).catch(() => '');
 
     if (existingVal.length > 0) {
+      if (targetId) _filledTargetIds.add(targetId);
       return 'already-filled';
     }
     return 'eligible';
@@ -106,7 +123,7 @@ async function fillInputField(page: Page, selector: string, value: string): Prom
 
   await input.click({ force: true, timeout: 3000 });
   await input.fill('');
-  await input.pressSequentially(value, { delay: 25 });
+  await input.pressSequentially(value, { delay: 5 });
   await input.evaluate((el: HTMLInputElement) => {
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -166,14 +183,14 @@ export async function fillOpenTabs(
   }
 
   const allPages = await getSaudiaPages();
-  const eligibleTabs: { page: Page; tabNum: number }[] = [];
+  const eligibleTabs: { page: Page; tabNum: number; targetId?: string }[] = [];
   let alreadyFilledTabs = 0;
 
   for (let i = 0; i < allPages.length; i++) {
-    const p = allPages[i].page;
-    const status = await classifyTab(p);
+    const { page: p, url, targetId } = allPages[i];
+    const status = await classifyTab(p, url, targetId);
     if (status === 'eligible') {
-      eligibleTabs.push({ page: p, tabNum: i + 1 });
+      eligibleTabs.push({ page: p, tabNum: i + 1, targetId });
     } else if (status === 'already-filled') {
       alreadyFilledTabs++;
     }
@@ -227,7 +244,7 @@ export async function fillOpenTabs(
       break;
     }
 
-    const { page, tabNum } = eligibleTabs[i];
+    const { page, tabNum, targetId } = eligibleTabs[i];
     progress({
       current: i + 1,
       total: eligibleTabs.length,
@@ -249,6 +266,7 @@ export async function fillOpenTabs(
       if (tktOk && lnOk) {
         filledCount++;
         lastFilledSNo = entry.sNo;
+        if (targetId) _filledTargetIds.add(targetId);
         log(`✅ [Tab ${tabNum}] S.No ${entry.sNo} | Tkt: ${entry.ticketNo} | Name: ${entry.lastName} — Filled`);
       } else {
         log(`⚠️ [Tab ${tabNum}] Failed to type into inputs — S.No ${entry.sNo} remains unused`);
@@ -287,5 +305,81 @@ export async function fillOpenTabs(
     nextSNo,
     completedAllTickets,
     stopped,
+  };
+}
+
+export interface DedupeResult {
+  totalChecked: number;
+  uniquePnrs: number;
+  closedCount: number;
+  remainingTabs: number;
+}
+
+/**
+ * Scans all loaded Saudia booking tabs for their 6-char PNR and closes
+ * duplicate tabs (keeping the first tab for each unique PNR).
+ */
+export async function closeDuplicatePnrTabs(port: number, log: LogFn): Promise<DedupeResult> {
+  await connectToBrowser(port);
+  const allPages = await getSaudiaPages();
+
+  const seenPnrs = new Map<string, number>();
+  let totalChecked = 0;
+  let closedCount = 0;
+
+  log(`──────────────────────────────────────────`);
+  log(`🧹 Scanning ${allPages.length} tab(s) for duplicate PNRs…`);
+
+  for (let i = 0; i < allPages.length; i++) {
+    const { page, url } = allPages[i];
+    const liveUrl = page.url() || url || '';
+    if (!isLoadedBookingPage(liveUrl)) continue;
+
+    totalChecked++;
+    let pnr = '';
+
+    // 1. Try URL match first (instant)
+    const urlMatch = liveUrl.match(/[?&/](?:pnr|ref|booking|recordLocator)[=:/]?([A-Z0-9]{6})\b/i);
+    if (urlMatch) {
+      pnr = urlMatch[1].toUpperCase();
+    }
+
+    // 2. Fallback: fast body text regex for Booking reference / PNR
+    if (!pnr) {
+      try {
+        const bodySnippet = await page.evaluate(() => (document.body?.innerText || '').slice(0, 1500));
+        const m =
+          bodySnippet.match(/(?:Booking\s*reference|Reservation\s*code|PNR)\s*[:#]?\s*([A-Z0-9]{6})\b/i) ||
+          bodySnippet.match(/\b([A-Z0-9]{6})\b\s*(?:Manage|Confirmed|Flight)/i);
+        if (m) {
+          pnr = m[1].toUpperCase();
+        }
+      } catch { /* ignore */ }
+    }
+
+    if (!pnr) continue;
+
+    if (seenPnrs.has(pnr)) {
+      const firstTab = seenPnrs.get(pnr)!;
+      try {
+        await page.close();
+        closedCount++;
+        log(`   🗑 Closed duplicate Tab ${i + 1} (PNR ${pnr} — already open on Tab ${firstTab})`);
+      } catch (err) {
+        log(`   ⚠️ Could not close duplicate Tab ${i + 1} (PNR ${pnr}): ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } else {
+      seenPnrs.set(pnr, i + 1);
+    }
+  }
+
+  const updated = await connectToBrowser(port);
+  log(`✅ Dedupe complete: Checked ${totalChecked} loaded booking tab(s) | Unique PNRs: ${seenPnrs.size} | Closed: ${closedCount}`);
+
+  return {
+    totalChecked,
+    uniquePnrs: seenPnrs.size,
+    closedCount,
+    remainingTabs: updated.total,
   };
 }

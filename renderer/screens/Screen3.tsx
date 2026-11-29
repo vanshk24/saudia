@@ -35,6 +35,7 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
   const [fillBatchesDone, setFillBatchesDone] = useState(0);
   const [lastBatchMessage, setLastBatchMessage] = useState<string | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
+  const [deduping, setDeduping] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
   const logsRef = useRef<string[]>([]);
   const logEndRef = useRef<HTMLDivElement>(null);
@@ -135,6 +136,21 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
     }
   };
 
+  const handleDedupe = async () => {
+    setDeduping(true);
+    try {
+      const res = await window.electronAPI.dedupeTabs(appState.port);
+      setAppState(prev => ({
+        ...prev,
+        tabCount: res.remainingTabs,
+      }));
+    } catch (err) {
+      addLog(`❌ Dedupe error: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDeduping(false);
+    }
+  };
+
   const handleStopFill = () => {
     window.electronAPI.stopTabFill();
     addLog('🛑 Stop requested for Auto-Fill — finishing current tab…');
@@ -187,10 +203,19 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
             className="btn btn-outline"
             style={{ padding: '4px 10px', fontSize: '12px' }}
             onClick={handleReconnect}
-            disabled={reconnecting || runState === 'filling' || runState === 'running'}
+            disabled={reconnecting || deduping || runState === 'filling' || runState === 'running'}
             title="Refresh tab list after opening new tabs in Chrome"
           >
             {reconnecting ? '⏳ Reconnecting…' : '🔄 Reconnect Tabs'}
+          </button>
+          <button
+            className="btn btn-outline"
+            style={{ padding: '4px 10px', fontSize: '12px' }}
+            onClick={handleDedupe}
+            disabled={deduping || reconnecting || runState === 'filling' || runState === 'running'}
+            title="Close duplicate loaded booking tabs (keeps 1 tab per unique PNR)"
+          >
+            {deduping ? '⏳ Cleaning…' : '🧹 Close Duplicate Tabs'}
           </button>
         </div>
       </div>

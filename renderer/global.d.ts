@@ -56,6 +56,12 @@ declare global {
         stopped: boolean;
       }>;
       stopTabFill: () => void;
+      dedupeTabs: (port: number) => Promise<{
+        totalChecked: number;
+        uniquePnrs: number;
+        closedCount: number;
+        remainingTabs: number;
+      }>;
 
       // Shell
       openPath: (filePath: string) => Promise<void>;
