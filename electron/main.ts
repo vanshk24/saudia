@@ -29,7 +29,7 @@ function createWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
     },
-    title: 'Shin Chan Automation',
+    title: 'Doraemon Automation',
     icon: path.join(__dirname, '../../assets/shinchan_icon.ico'),
     show: false,
   });

@@ -195,7 +195,7 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
     <div className="screen screen-wide">
       <div className="screen-header">
         <div className="logo">✈</div>
-        <h1>Shin Chan Automation</h1>
+        <h1>Doraemon Automation</h1>
         <p className="step-label">Step 3 of 4 — Auto-Fill Tabs &amp; Extract Data</p>
         <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px', marginTop: '8px', flexWrap: 'wrap' }}>
           <span className="port-badge" style={{ marginTop: 0 }}>Port {appState.port} • {appState.tabCount} tabs</span>

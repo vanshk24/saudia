@@ -1,8 +1,8 @@
-// Shin Chan Automation — standalone variant on branch feature/tab-autofill
-const PRODUCT_NAME = 'Shin Chan Automation';
+// Doraemon Automation — standalone variant on branch feature/tab-autofill-v2
+const PRODUCT_NAME = 'Doraemon Automation';
 
 module.exports = {
-  appId: 'com.saudia.shinchan.automation',
+  appId: 'com.saudia.doraemon.automation',
   productName: PRODUCT_NAME,
   copyright: 'Copyright © 2025',
 

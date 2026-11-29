@@ -18,7 +18,7 @@ const Screen4: React.FC<Props> = ({ appState, onNewRun }) => {
       <div className="screen">
         <div className="screen-header">
           <div className="logo">✈</div>
-          <h1>Shin Chan Automation</h1>
+          <h1>Doraemon Automation</h1>
           <p className="step-label">Step 4 of 4 — Summary</p>
           <span className="port-badge">Port {appState.port}</span>
         </div>
