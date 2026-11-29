@@ -74,37 +74,50 @@ export function resolvePassengerLastName(
   modalLastName: string | undefined,
   ticketList?: TicketListResult | null
 ): MatchResult {
-  const normTicket = normalizeTicketNumber(extractedTicket);
+  // Split comma/semicolon/slash-separated multi-ticket strings (e.g. "065-2205148342,065-2204509893")
+  const candidateTickets = (extractedTicket || '')
+    .split(/[,;/]+/)
+    .map(t => normalizeTicketNumber(t))
+    .filter(t => t.length >= 6);
   const fullName = (extractedFullName || '').trim();
 
-  // Tier 1: Exact Ticket List Match
-  if (ticketList && normTicket && ticketList.byTicketNo.has(normTicket)) {
-    const entry = ticketList.byTicketNo.get(normTicket)!;
-    return {
-      lastName: entry.lastName,
-      source: 'ticket-exact',
-      confidence: 1.0,
-      isFuzzy: false,
-      origNo: entry.origNo,
-      travelClass: entry.travelClass,
-    };
+  // Tier 1: Exact Ticket List Match (check every candidate ticket if passenger has multiple)
+  if (ticketList && candidateTickets.length > 0) {
+    for (const normTicket of candidateTickets) {
+      if (ticketList.byTicketNo.has(normTicket)) {
+        const entry = ticketList.byTicketNo.get(normTicket)!;
+        return {
+          lastName: entry.lastName,
+          source: 'ticket-exact',
+          confidence: 1.0,
+          isFuzzy: false,
+          origNo: entry.origNo,
+          travelClass: entry.travelClass,
+        };
+      }
+    }
   }
 
   // Tier 2: Fuzzy Ticket List Match (1 or 2 digit discrepancy) with mandatory Name cross-check
-  if (ticketList && normTicket && normTicket.length >= 8 && ticketList.entries.length > 0) {
+  if (ticketList && candidateTickets.length > 0 && ticketList.entries.length > 0) {
     let bestEntry: TicketListEntry | null = null;
+    let bestCandidateTicket = '';
     let minDistance = 999;
 
-    for (const entry of ticketList.entries) {
-      // Must be roughly the same length (within 1 char)
-      if (Math.abs(entry.ticketNo.length - normTicket.length) > 1) continue;
+    for (const normTicket of candidateTickets) {
+      if (normTicket.length < 8) continue;
+      for (const entry of ticketList.entries) {
+        // Must be roughly the same length (within 1 char)
+        if (Math.abs(entry.ticketNo.length - normTicket.length) > 1) continue;
 
-      const dist = levenshteinDistance(normTicket, entry.ticketNo);
-      if (dist <= 2 && dist < minDistance) {
-        // MANDATORY SAFETY CROSS-CHECK: Candidate surname must appear in on-screen Full Name
-        if (surnameMatchesFullName(entry.lastName, fullName)) {
-          minDistance = dist;
-          bestEntry = entry;
+        const dist = levenshteinDistance(normTicket, entry.ticketNo);
+        if (dist <= 2 && dist < minDistance) {
+          // MANDATORY SAFETY CROSS-CHECK: Candidate surname must appear in on-screen Full Name
+          if (surnameMatchesFullName(entry.lastName, fullName)) {
+            minDistance = dist;
+            bestEntry = entry;
+            bestCandidateTicket = normTicket;
+          }
         }
       }
     }
@@ -115,7 +128,7 @@ export function resolvePassengerLastName(
         source: 'ticket-fuzzy',
         confidence: 0.85,
         isFuzzy: true,
-        fuzzyNote: `Fuzzy matched ticket ${bestEntry.ticketNo} (${minDistance} digit mismatch from ${normTicket}). Verified with Full Name "${fullName}".`,
+        fuzzyNote: `Fuzzy matched ticket ${bestEntry.ticketNo} (${minDistance} digit mismatch from ${bestCandidateTicket}). Verified with Full Name "${fullName}".`,
         origNo: bestEntry.origNo,
         travelClass: bestEntry.travelClass,
       };

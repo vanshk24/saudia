@@ -49,27 +49,21 @@ export function normalizeTicketNumber(raw: unknown): string {
 }
 
 /**
- * Extracts the leading all-caps block-letter surname from a full name string,
+ * Extracts all-caps block-letter surname words from a full name string,
  * e.g. "SAN PEDRO Jollie" -> "SAN PEDRO"
  *      "SANTOS Anna Bianca J" -> "SANTOS"
  *      "SABINO Melanie" -> "SABINO"
+ *      "Jollie SAN PEDRO" -> "SAN PEDRO"
  */
 export function extractBlockLetterSurname(fullName: string): string {
   if (!fullName) return '';
-  const trimmed = fullName.trim();
-  // Words at the start that are uppercase (letters, spaces, hyphens, apostrophes)
-  // before the first word in Title Case or lowercase
-  const m = trimmed.match(/^([A-Z\s\-']{2,})\b(?=\s+[A-Z][a-z]|\s*$)/);
-  if (m) {
-    const candidate = m[1].trim();
-    if (candidate.length >= 2) return candidate;
-  }
-  // Fallback: take first word if all uppercase
-  const firstWord = trimmed.split(/\s+/)[0];
-  if (firstWord && /^[A-Z\-']{2,}$/.test(firstWord)) {
-    return firstWord;
-  }
-  return '';
+  const TITLES = new Set(['MR', 'MRS', 'MS', 'MISS', 'MSTR', 'MASTER', 'DR', 'PROF', 'SIR', 'REV']);
+  const words = fullName.trim().split(/\s+/);
+  const blockWords = words.filter(w => {
+    const clean = w.replace(/[.,]/g, '');
+    return clean.length >= 2 && /^[A-Z\-']+$/.test(clean) && !TITLES.has(clean);
+  });
+  return blockWords.join(' ').trim();
 }
 
 /**
