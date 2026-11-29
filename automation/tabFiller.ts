@@ -123,7 +123,7 @@ async function fillInputField(page: Page, selector: string, value: string): Prom
 
   await input.click({ force: true, timeout: 3000 });
   await input.fill('');
-  await input.pressSequentially(value, { delay: 5 });
+  await input.pressSequentially(value, { delay: 25 });
   await input.evaluate((el: HTMLInputElement) => {
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
