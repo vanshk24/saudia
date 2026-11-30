@@ -1,6 +1,10 @@
 import { Page } from 'playwright-core';
+import ExcelJS from 'exceljs';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as os from 'os';
 import { connectToBrowser, getSaudiaPages } from './browserManager';
-import { readTicketList, TicketListEntry } from './readTicketList';
+import { readTicketList, TicketListEntry, normalizeTicketNumber } from './readTicketList';
 
 export interface TabFillResult {
   filledCount: number;
@@ -313,13 +317,86 @@ export interface DedupeResult {
   uniquePnrs: number;
   closedCount: number;
   remainingTabs: number;
+  stuckClosed: number;
+  stuckFile: string | null;
 }
 
 /**
- * Scans all loaded Saudia booking tabs for their 6-char PNR and closes
- * duplicate tabs (keeping the first tab for each unique PNR).
+ * Saudia errors shown on the Manage form when Continue cannot open a booking.
+ * Only tabs showing one of these are closed — a filled tab with no error may
+ * just be slow, so it is left open.
  */
-export async function closeDuplicatePnrTabs(port: number, log: LogFn): Promise<DedupeResult> {
+const STUCK_ERROR_PATTERNS: RegExp[] = [
+  /please\s+contact\s+customer\s+care\s+to\s+manage\s+your\s+booking/i,
+  /several\s+records\s+found/i,
+  /we\s+couldn.t\s+find\s+this\s+booking/i,
+  /booking\s+cannot\s+be\s+managed[^.]*cancel+ed/i,
+];
+
+interface StuckTab {
+  tabNum: number;
+  value: string;      // E-ticket number or booking reference typed in the form
+  lastName: string;
+  error: string;
+  sNo: number | null;
+}
+
+/** Reads the Manage form on a tab. Returns null if the tab is not a stuck Manage form with a known error. */
+async function readStuckTab(page: Page): Promise<{ value: string; lastName: string; error: string } | null> {
+  const info = await page.evaluate(() => {
+    const tk = document.querySelector('input[formcontrolname="eticketnum"]') as HTMLInputElement | null;
+    const ln = document.querySelector('input[formcontrolname="lastName"]') as HTMLInputElement | null;
+    return {
+      value: tk ? tk.value.trim() : '',
+      lastName: ln ? ln.value.trim() : '',
+      body: (document.body?.innerText || '').slice(0, 6000),
+    };
+  }).catch(() => null);
+  if (!info || !info.value) return null;
+
+  for (const re of STUCK_ERROR_PATTERNS) {
+    const m = info.body.match(re);
+    if (m) {
+      // Take the whole sentence/line the error sits in, for the report
+      const line = info.body.split('\n').find(l => re.test(l))?.trim() || m[0];
+      return { value: info.value, lastName: info.lastName, error: line.slice(0, 200) };
+    }
+  }
+  return null;
+}
+
+/** Saves stuck tabs to "Could not open - <date time>.xlsx". Returns the file path. */
+async function saveStuckReport(stuck: StuckTab[], folder: string): Promise<string> {
+  fs.mkdirSync(folder, { recursive: true });
+
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}${pad(d.getMinutes())}`;
+  const file = path.join(folder, `Could not open - ${stamp}.xlsx`);
+
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Could not open');
+  ws.columns = [
+    { header: 'S.No.',                 key: 'sNo',      width: 8 },
+    { header: 'E-Ticket / Booking Ref', key: 'value',    width: 22 },
+    { header: 'Last Name',             key: 'lastName', width: 22 },
+    { header: 'Saudia Error',          key: 'error',    width: 80 },
+  ];
+  ws.getRow(1).font = { bold: true };
+  for (const s of stuck) {
+    ws.addRow({ sNo: s.sNo ?? '', value: s.value, lastName: s.lastName, error: s.error });
+  }
+  await wb.xlsx.writeFile(file);
+  return file;
+}
+
+/**
+ * 1. Closes Manage-form tabs stuck on a known Saudia error (after recording
+ *    ticket / last name / error to a "Could not open" Excel file).
+ * 2. Scans loaded Saudia booking tabs for their 6-char booking reference and
+ *    closes duplicate tabs (keeping the first tab for each unique reference).
+ */
+export async function closeDuplicatePnrTabs(port: number, log: LogFn, ticketListPath?: string | null): Promise<DedupeResult> {
   await connectToBrowser(port);
   const allPages = await getSaudiaPages();
 
@@ -328,10 +405,61 @@ export async function closeDuplicatePnrTabs(port: number, log: LogFn): Promise<D
   let closedCount = 0;
 
   log(`──────────────────────────────────────────`);
-  log(`🧹 Scanning ${allPages.length} tab(s) for duplicate PNRs…`);
+  log(`🧹 Scanning ${allPages.length} tab(s) for duplicate PNRs and stuck Manage tabs…`);
 
+  // ── Step 1: stuck Manage-form tabs ──────────────────────────────────────
+  const stuck: StuckTab[] = [];
+  const stuckPages: { page: Page; info: StuckTab }[] = [];
+  for (let i = 0; i < allPages.length; i++) {
+    // Checked on every tab: loaded booking pages have no Manage form input, so they never match
+    const r = await readStuckTab(allPages[i].page);
+    if (r) {
+      const info: StuckTab = { tabNum: i + 1, ...r, sNo: null };
+      stuck.push(info);
+      stuckPages.push({ page: allPages[i].page, info });
+    }
+  }
+
+  let stuckClosed = 0;
+  let stuckFile: string | null = null;
+  if (stuck.length > 0) {
+    // Look up S.No from the reference ticket list (only works when an e-ticket number was typed)
+    if (ticketListPath) {
+      try {
+        const list = await readTicketList(ticketListPath);
+        for (const s of stuck) {
+          const e = list.byTicketNo.get(normalizeTicketNumber(s.value));
+          if (e) s.sNo = e.sNo;
+        }
+      } catch { /* S.No is optional */ }
+    }
+
+    // Record FIRST — only close tabs once the report is safely saved
+    try {
+      const folder = ticketListPath ? path.dirname(ticketListPath) : path.join(os.homedir(), 'Documents', 'Saudia');
+      stuckFile = await saveStuckReport(stuck, folder);
+    } catch (err) {
+      log(`   ⚠️ Could not save the "Could not open" list (${err instanceof Error ? err.message : String(err)}) — stuck tabs left OPEN`);
+    }
+
+    for (const { page, info } of stuckPages) {
+      log(`   🚫 Stuck Tab ${info.tabNum}${info.sNo ? ` | S.No ${info.sNo}` : ''} | ${info.value} | ${info.lastName} | "${info.error}"`);
+      if (!stuckFile) continue;
+      try {
+        await page.close();
+        stuckClosed++;
+      } catch (err) {
+        log(`   ⚠️ Could not close stuck Tab ${info.tabNum}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (stuckFile) log(`   📄 Saved ${stuck.length} could-not-open ticket(s) to: ${stuckFile}`);
+  }
+
+  // ── Step 2: duplicate booking tabs ──────────────────────────────────────
+  const closedPages = new Set(stuckPages.filter(() => !!stuckFile).map(s => s.page));
   for (let i = 0; i < allPages.length; i++) {
     const { page, url } = allPages[i];
+    if (closedPages.has(page)) continue;
     const liveUrl = page.url() || url || '';
     if (!isLoadedBookingPage(liveUrl)) continue;
 
@@ -344,20 +472,23 @@ export async function closeDuplicatePnrTabs(port: number, log: LogFn): Promise<D
       pnr = urlMatch[1].toUpperCase();
     }
 
-    // 2. Fallback: fast body text regex for Booking reference / PNR
+    // 2. Fallback: the "Booking reference XXXXXX" label on the page.
+    //    Only the labelled value is trusted — if it isn't there, the tab is left open
+    //    (never guess from random 6-letter words like "SAUDIA").
     if (!pnr) {
       try {
-        const bodySnippet = await page.evaluate(() => (document.body?.innerText || '').slice(0, 1500));
-        const m =
-          bodySnippet.match(/(?:Booking\s*reference|Reservation\s*code|PNR)\s*[:#]?\s*([A-Z0-9]{6})\b/i) ||
-          bodySnippet.match(/\b([A-Z0-9]{6})\b\s*(?:Manage|Confirmed|Flight)/i);
+        const bodySnippet = await page.evaluate(() => (document.body?.innerText || '').slice(0, 4000));
+        const m = bodySnippet.match(/(?:Booking\s*reference|Reservation\s*code|PNR)\s*[:#]?\s*([A-Z0-9]{6})\b/i);
         if (m) {
           pnr = m[1].toUpperCase();
         }
       } catch { /* ignore */ }
     }
 
-    if (!pnr) continue;
+    if (!pnr) {
+      log(`   ℹ️ Tab ${i + 1}: booking reference not visible — left open`);
+      continue;
+    }
 
     if (seenPnrs.has(pnr)) {
       const firstTab = seenPnrs.get(pnr)!;
@@ -374,12 +505,14 @@ export async function closeDuplicatePnrTabs(port: number, log: LogFn): Promise<D
   }
 
   const updated = await connectToBrowser(port);
-  log(`✅ Dedupe complete: Checked ${totalChecked} loaded booking tab(s) | Unique PNRs: ${seenPnrs.size} | Closed: ${closedCount}`);
+  log(`✅ Dedupe complete: Checked ${totalChecked} loaded booking tab(s) | Unique PNRs: ${seenPnrs.size} | Duplicates closed: ${closedCount} | Stuck (error) tabs closed: ${stuckClosed}`);
 
   return {
     totalChecked,
     uniquePnrs: seenPnrs.size,
     closedCount,
     remainingTabs: updated.total,
+    stuckClosed,
+    stuckFile,
   };
 }

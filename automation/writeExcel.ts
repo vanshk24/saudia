@@ -107,7 +107,9 @@ export class ExcelWriter {
   }
 
   /** Writes one passenger row immediately and saves. */
-  async writeRow(pax: PassengerData): Promise<void> {
+  /** Returns the S.No. written for this passenger. */
+  async writeRow(pax: PassengerData): Promise<number> {
+    const writtenSerial = this.serial;
     const f1 = pax.flights[0] ?? null;
     const f2 = pax.flights[1] ?? null;
 
@@ -129,21 +131,30 @@ export class ExcelWriter {
       pax.passportNumber || null,     // 14 PP No.
     ];
 
+    // Highlight ONLY when a required detail is missing. Passport / FF / flights are optional.
+    const missing = missingRequiredFields(pax);
+
     const row = this.worksheet.getRow(this.nextRow);
     values.forEach((val, i) => {
       const cell = row.getCell(i + 1);
       cell.value = val;
 
-      // Highlight row if matched via fuzzy tolerance (1-2 digit discrepancy)
-      if (pax.isFuzzy) {
-        cell.fill = {
-          type: 'pattern',
-          pattern: 'solid',
-          fgColor: { argb: 'FFFFF3C4' }, // warm soft pastel yellow
+      if (missing.length > 0) {
+        // IMPORTANT: give the cell its OWN style object. Cells loaded from the
+        // template share style objects, so `cell.fill = …` mutates the shared
+        // style and turns most of the sheet yellow (3,254 cells for 1 row in testing).
+        cell.style = {
+          ...cell.style,
+          fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF3C4' } }, // soft yellow
         };
       }
     });
 
+    if (missing.length > 0) {
+      row.getCell(1).note = `Missing: ${missing.join(', ')}`;
+    }
+
+    // Fuzzy ticket matches: explanatory note only (no fill) — hover the cell to read it
     if (pax.isFuzzy && pax.fuzzyNote) {
       const lnCell = row.getCell(3);
       lnCell.note = `${pax.fuzzyNote}${pax.origNo ? ` [Orig.No: ${pax.origNo}]` : ''}`;
@@ -155,6 +166,7 @@ export class ExcelWriter {
     this.nextRow++;
     this.serial++;
     await this.save();
+    return writtenSerial;
   }
 
   async save(): Promise<void> {
@@ -166,4 +178,15 @@ export class ExcelWriter {
 export function makeOutputPath(outputFolder: string, fileCode: string): string {
   const safe = fileCode.trim().replace(/[\\/:*?"<>|]/g, '_') || 'saudia_output';
   return path.join(outputFolder, `${safe}.xlsx`);
+}
+
+/** Required details every written passenger must have. Passport, FF No. and flights are optional. */
+export function missingRequiredFields(pax: PassengerData): string[] {
+  const missing: string[] = [];
+  if (!pax.pnr)          missing.push('PNR');
+  if (!pax.lastName)     missing.push('Last Name');
+  if (!pax.fullName)     missing.push('Full Name');
+  if (!pax.ticketNumber) missing.push('Ticket No.');
+  if (!pax.travelClass)  missing.push('Class');
+  return missing;
 }

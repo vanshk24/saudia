@@ -27,6 +27,15 @@ export interface FailedTabEntry {
   reason: string;
 }
 
+/** A passenger written to Excel with one or more REQUIRED cells empty (passport is not required). */
+export interface IncompletePassenger {
+  sNo:      number;     // S.No. in the output Excel
+  tabNum:   number;
+  pnr:      string;
+  fullName: string;
+  missing:  string[];   // required fields that are empty, e.g. ["Ticket No.", "Class"]
+}
+
 export interface AutomationSummary {
   totalProcessed:   number;
   successCount:     number;
@@ -35,6 +44,12 @@ export interface AutomationSummary {
   failedPnrs:       string[];
   failedTabEntries: FailedTabEntry[];
   outputPath:       string;
+  emptyTicketCount:   number;
+  emptyClassCount:    number;
+  emptyLastNameCount: number;
+  emptyPnrCount:      number;
+  emptyFullNameCount: number;
+  incompletePassengers: IncompletePassenger[];
 }
 
 type LogFn      = (msg: string) => void;
@@ -93,7 +108,7 @@ export async function runAutomation(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     log(`❌ Failed to initialize output file: ${msg}`);
-    onDone({ totalProcessed: 0, successCount: 0, noPassportCount: 0, failedCount: 0, failedPnrs: [], failedTabEntries: [], outputPath });
+    onDone({ totalProcessed: 0, successCount: 0, noPassportCount: 0, failedCount: 0, failedPnrs: [], failedTabEntries: [], outputPath, emptyTicketCount: 0, emptyClassCount: 0, emptyLastNameCount: 0, emptyPnrCount: 0, emptyFullNameCount: 0, incompletePassengers: [] });
     return;
   }
 
@@ -117,7 +132,7 @@ export async function runAutomation(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     log(`❌ Browser connection failed: ${msg}`);
-    onDone({ totalProcessed: 0, successCount: 0, noPassportCount: 0, failedCount: 0, failedPnrs: [], failedTabEntries: [], outputPath });
+    onDone({ totalProcessed: 0, successCount: 0, noPassportCount: 0, failedCount: 0, failedPnrs: [], failedTabEntries: [], outputPath, emptyTicketCount: 0, emptyClassCount: 0, emptyLastNameCount: 0, emptyPnrCount: 0, emptyFullNameCount: 0, incompletePassengers: [] });
     return;
   }
 
@@ -129,7 +144,7 @@ export async function runAutomation(
     log('');
     log('⚠️  No Saudia booking tabs found.');
     log('   Make sure Chrome has Saudia booking tabs open and click "Connect" again.');
-    onDone({ totalProcessed: 0, successCount: 0, noPassportCount: 0, failedCount: 0, failedPnrs: [], failedTabEntries: [], outputPath });
+    onDone({ totalProcessed: 0, successCount: 0, noPassportCount: 0, failedCount: 0, failedPnrs: [], failedTabEntries: [], outputPath, emptyTicketCount: 0, emptyClassCount: 0, emptyLastNameCount: 0, emptyPnrCount: 0, emptyFullNameCount: 0, incompletePassengers: [] });
     return;
   }
 
@@ -187,6 +202,12 @@ export async function runAutomation(
   let failedCount     = 0;
   const failedPnrs:       string[]          = [];
   const failedTabEntries: FailedTabEntry[]  = [];
+  const incompletePassengers: IncompletePassenger[] = [];
+  let emptyTicketCount   = 0;
+  let emptyClassCount    = 0;
+  let emptyLastNameCount = 0;
+  let emptyPnrCount      = 0;
+  let emptyFullNameCount = 0;
 
   for (let i = 0; i < total; i++) {
     if (_stopRequested) { log('🛑 Stopped by user'); break; }
@@ -288,8 +309,20 @@ export async function runAutomation(
       // Write each passenger to Excel immediately
       for (const pax of passengers) {
         try {
-          await writer.writeRow(pax);
+          const sNo = await writer.writeRow(pax);
           totalPassengers++;
+
+          // Track required cells that came out empty (Ticket, Class, Last Name, Full Name, PNR)
+          const missing: string[] = [];
+          if (!pax.ticketNumber)   { missing.push('Ticket No.'); emptyTicketCount++; }
+          if (!pax.travelClass)    { missing.push('Class');      emptyClassCount++; }
+          if (!pax.lastName)       { missing.push('Last Name');  emptyLastNameCount++; }
+          if (!pax.fullName)       { missing.push('Full Name');  emptyFullNameCount++; }
+          if (!pax.pnr)            { missing.push('PNR');        emptyPnrCount++; }
+          // Passport is optional on many bookings — never flagged as a problem
+          if (missing.length > 0) {
+            incompletePassengers.push({ sNo, tabNum: i + 1, pnr: pax.pnr, fullName: pax.fullName, missing });
+          }
 
           if (pax.status === 'done')        successCount++;
           else if (pax.status === 'no-passport') noPassportCount++;
@@ -336,5 +369,11 @@ export async function runAutomation(
     failedPnrs,
     failedTabEntries,
     outputPath,
+    emptyTicketCount,
+    emptyClassCount,
+    emptyLastNameCount,
+    emptyPnrCount,
+    emptyFullNameCount,
+    incompletePassengers,
   });
 }

@@ -19,6 +19,8 @@ module.exports = {
   files: [
     'dist/**/*',
     'package.json',
+    // Window/taskbar icon loaded at runtime by electron/main.ts
+    'assets/doraemon_icon.ico',
     // Exclude playwright browser downloads — we use the user's Chrome via CDP.
     // NOTE: do NOT exclude lib/server/registry/** — server/index.js does
     // require('./registry') and needs that source. Only the actual browser
@@ -44,14 +46,14 @@ module.exports = {
         arch: ['x64'],
       },
     ],
-    icon: 'assets/shinchan_icon.ico',
+    icon: 'assets/doraemon_icon.ico',
   },
 
   nsis: {
     oneClick: false,
     allowToChangeInstallationDirectory: true,
-    installerIcon: 'assets/shinchan_icon.ico',
-    uninstallerIcon: 'assets/shinchan_icon.ico',
+    installerIcon: 'assets/doraemon_icon.ico',
+    uninstallerIcon: 'assets/doraemon_icon.ico',
     createDesktopShortcut: true,
     createStartMenuShortcut: true,
     shortcutName: PRODUCT_NAME,

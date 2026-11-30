@@ -7,7 +7,7 @@ import { groupPassengers } from '../automation/groupPassengers';
 import { readBookingList } from '../automation/readBookingList';
 import { readTicketList } from '../automation/readTicketList';
 import { detectBrowsers } from './browserDetect';
-import { connectToBrowser } from '../automation/browserManager';
+import { connectToBrowser, closeAllTabsAndOpenFresh } from '../automation/browserManager';
 import {
   runAutomation,
   requestPause,
@@ -30,7 +30,7 @@ function createWindow(): void {
       nodeIntegration: false,
     },
     title: 'Doraemon Automation',
-    icon: path.join(__dirname, '../../assets/shinchan_icon.ico'),
+    icon: path.join(__dirname, '../../assets/doraemon_icon.ico'),
     show: false,
   });
 
@@ -116,12 +116,18 @@ ipcMain.handle('browser:launch', async (_event, port: number = 9222) => {
       fs.mkdirSync(profileDir, { recursive: true });
     }
 
-    const child = spawn(exe, [
-      `--remote-debugging-port=${port}`,
-      `--user-data-dir=${profileDir}`,
+    // Launch through `cmd /c start` so Chrome is NOT a child of this app.
+    // (A plain detached spawn still records the app as Chrome's parent, so
+    // killing/restarting the app's process tree would close Chrome and every tab.)
+    // cmd exits immediately after `start`, leaving Chrome fully independent.
+    const child = spawn('cmd.exe', [
+      '/d', '/c',
+      `start "" "${exe}" --remote-debugging-port=${port} --user-data-dir="${profileDir}"`,
     ], {
       detached: true,
       stdio: 'ignore',
+      windowsHide: true,
+      windowsVerbatimArguments: true,
     });
 
     child.unref();
@@ -161,6 +167,7 @@ ipcMain.handle(
     bookingListPath?: string | null;
   }) => {
     const send = (channel: string, data?: unknown) => {
+      if (channel === 'automation:log') console.log(String(data));
       if (!event.sender.isDestroyed()) event.sender.send(channel, data);
     };
 
@@ -188,6 +195,7 @@ ipcMain.handle(
   'tabfill:start',
   async (event, config: { ticketListPath: string; startSNo: number; port?: number }) => {
     const send = (channel: string, data?: unknown) => {
+      if (channel === 'automation:log') console.log(String(data));
       if (!event.sender.isDestroyed()) event.sender.send(channel, data);
     };
 
@@ -204,12 +212,24 @@ ipcMain.handle(
 ipcMain.on('tabfill:stop', () => requestStopFill());
 
 ipcMain.handle(
-  'tabfill:dedupe',
+  'tabs:closeAll',
   async (event, port: number) => {
+    const log = (msg: string) => {
+      console.log(msg);
+      if (!event.sender.isDestroyed()) event.sender.send('automation:log', msg);
+    };
+    return closeAllTabsAndOpenFresh(port, log);
+  }
+);
+
+ipcMain.handle(
+  'tabfill:dedupe',
+  async (event, port: number, ticketListPath?: string | null) => {
     const send = (channel: string, data?: unknown) => {
+      if (channel === 'automation:log') console.log(String(data));
       if (!event.sender.isDestroyed()) event.sender.send(channel, data);
     };
-    return closeDuplicatePnrTabs(port, (msg) => send('automation:log', msg));
+    return closeDuplicatePnrTabs(port, (msg) => send('automation:log', msg), ticketListPath);
   }
 );
 

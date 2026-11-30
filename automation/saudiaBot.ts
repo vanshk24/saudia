@@ -704,7 +704,31 @@ async function extractFlights(page: Page, log: LogFn): Promise<FlightLeg[]> {
     log(`   ⚠️  Flight extraction error: ${err instanceof Error ? err.message : String(err)}`);
   }
 
+  fixYearRollover(legs);
   return legs;
+}
+
+/**
+ * Legs are in travel order, so a later leg can never be dated before an earlier one.
+ * When Saudia shows no year, normaliseDate assumes the current year — so a return in
+ * January after a November departure comes out as e.g. 11-Jan-2026 instead of 2027.
+ * Bump such legs forward a year until they fall on/after the previous leg.
+ */
+export function fixYearRollover(legs: Array<{ date: string }>): void {
+  const toTime = (d: string) => {
+    const m = d.match(/^(\d{2})-([A-Za-z]{3})-(\d{4})$/);
+    return m ? Date.parse(`${m[1]} ${m[2]} ${m[3]}`) : NaN;
+  };
+  for (let k = 1; k < legs.length; k++) {
+    const prev = toTime(legs[k - 1].date);
+    let cur = toTime(legs[k].date);
+    if (isNaN(prev) || isNaN(cur)) continue;
+    let guard = 0;
+    while (cur < prev && guard++ < 2) {
+      legs[k].date = legs[k].date.replace(/(\d{4})$/, y => String(Number(y) + 1));
+      cur = toTime(legs[k].date);
+    }
+  }
 }
 
 // ── From/To fallback via "Flight details" modal ───────────────────────────────
@@ -944,7 +968,7 @@ async function getPassengerNamesFromBody(page: Page, log: LogFn): Promise<string
 
     const addName = (n: string) => {
       // Strip "seat(s) and extras unavailable" / "Extras are unavailable" and any garbage UI prefixes
-      let name = cleanPassengerName(n).replace(GARBAGE_RE, '').trim();
+      let name = cleanNameCell(n).replace(GARBAGE_RE, '').trim();
       // Strip "Edit\n", "number\n", "Update\n", "Child\n", "Adult\n", etc. line prefixes that bleed
       // from adjacent UI elements across line boundaries
       name = name.replace(/^(?:Edit|number|Update|Child|Adult|Infant|OFW)\s*[\n\r]+\s*/i, '');
@@ -1130,7 +1154,8 @@ async function extractAllPassengers(
 
       // ── MATCH ENGINE: Resolve Last Name & Reference Sheet Metadata ────────
       const match = resolvePassengerLastName(ticketNumber, fullName || name, lastName, ticketList);
-      const resolvedLastName = match.lastName;
+      // Final safety pass: never let banner junk reach the Last Name column
+      const resolvedLastName = cleanNameCell(match.lastName);
       const finalTravelClass = travelClass || match.travelClass || '';
 
       if (match.source === 'ticket-exact') {
@@ -1147,7 +1172,7 @@ async function extractAllPassengers(
 
       results.push({
         pnr: effectivePnr,
-        fullName:       fullName || name,
+        fullName:       cleanNameCell(fullName || name),
         lastName:       resolvedLastName,
         flights,
         ffNumber,
@@ -1484,7 +1509,7 @@ async function extractFullName(card: Locator, log: LogFn): Promise<string> {
     const h2El = card.locator('h2.passenger-name, .passenger-name:not(.passenger-type-label)').first();
     if ((await h2El.count().catch(() => 0)) > 0) {
       const rawH2Text = (await h2El.innerText().catch(() => '')).trim();
-      const h2Text = cleanPassengerName(rawH2Text);
+      const h2Text = cleanNameCell(rawH2Text);
       if (h2Text && !BLOCKED_RE.test(h2Text)) {
         log(`   Name: ${h2Text}`);
         return h2Text;
@@ -2041,35 +2066,58 @@ async function closeTopModal(page: Page, log: LogFn): Promise<void> {
  * Strips Saudia UI banners ("seat and extras unavailable", "Extras are unavailable", etc.)
  * and icon text that can bleed into passenger name elements.
  */
-export function cleanPassengerName(raw: string): string {
-  if (!raw) return '';
-  const cleanedLines = raw
+function cleanPassengerNameLines(raw: string): string[] {
+  if (!raw) return [];
+  return raw
     .replace(/seats?\s+and\s+extras\s+unavailable/gi, '')
     .replace(/extras\s+are\s+unavailable/gi, '')
     .replace(/seats?\s+(?:are\s+)?unavailable/gi, '')
     .replace(/seat\s+selection\s+unavailable/gi, '')
     .replace(/travel\s+insurance(?:\s+add)?(?:\s+available)?/gi, '')
+    .replace(/\badd\s+available\b/gi, '')          // e.g. SV840 27NOV S.No 19
+    .replace(/\bunavail\w*/gi, '')                  // any word starting with "unavail"
     .replace(/\bshield\b/gi, '')
     .replace(/(?:View\s+extras|Add\s+frequent\s+flyer(?:\s+number)?|airline_seat[_a-z]*|add_circle|done_all|description|luggage|chevron_right|info)/gi, '')
     .split(/\r?\n/)
-    .map(l => l.trim().replace(/^(?:Edit|Update)\s+/i, '').trim())
-    .filter(Boolean);
-  return cleanedLines.join(' ').replace(/^(?:Edit|Update)\s+/i, '').trim();
+    .map(l => l.replace(/\s+/g, ' ').trim().replace(/^(?:Edit|Update)\s+/i, '').trim())
+    // Drop lines left holding only banner leftovers ("Available", "Add", "Extras are", ...)
+    .filter(l => l && !/^(?:add|available|extras(?:\s+are)?|seats?(?:\s+and\s+extras)?)$/i.test(l));
+}
+
+export function cleanPassengerName(raw: string): string {
+  return cleanPassengerNameLines(raw).join(' ').replace(/^(?:Edit|Update)\s+/i, '').trim();
 }
 
 /**
- * Extracts the last name by stripping the title prefix and taking all words after the first name.
- * Rule: Word 1 = First Name, all remaining words (2, 3, or more words) = Last Name.
+ * Cleans a single name cell (e.g. the h2.passenger-name text or a final Full Name value).
+ * Junk is removed and only the real name — the last remaining line — is kept.
+ */
+export function cleanNameCell(raw: string): string {
+  const lines = cleanPassengerNameLines(raw);
+  return lines.length ? lines[lines.length - 1] : '';
+}
+
+// Surname particles that belong to the surname word that follows them ("San Pedro", "Dela Cruz", "Al Harbi")
+const SURNAME_PARTICLE_RE = /^(?:al|el|bin|bint|ibn|abu|abd|abdul|san|santa|santo|del|dela|de|della|di|da|dos|das|du|la|le|van|von|der|den|ter|mac|mc|st)$/i;
+
+/**
+ * Fallback surname parser (used only when neither the ticket list nor the
+ * Saudia edit form gives a last name).
+ * Rule: Last Name = surname only, i.e. the last word of the cleaned name,
+ * keeping any surname particles directly before it ("San Pedro", "Al Harbi").
  * If only 1 word is present, it is returned as the Last Name.
  */
 export function parseLastName(fullName: string): string {
-  const cleaned = cleanPassengerName(fullName);
+  const cleaned = cleanNameCell(fullName);
   // Strip any known title prefix before taking the remaining words
   const titleStripRe = new RegExp(`^(?:${TITLE_PATTERN})\\.?\\s+`, 'i');
   const stripped = cleaned.replace(titleStripRe, '').trim();
   const parts = stripped.split(/\s+/).filter(Boolean);
   if (parts.length <= 1) return parts[0] ?? '';
-  return parts.slice(1).join(' ');
+  let start = parts.length - 1;
+  // Pull in preceding particles, but never consume the first name (word 1)
+  while (start > 1 && SURNAME_PARTICLE_RE.test(parts[start - 1])) start--;
+  return parts.slice(start).join(' ');
 }
 
 /** Returns a text snapshot of the page (for debugging) */

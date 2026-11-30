@@ -50,8 +50,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   startTabFill: (config: { ticketListPath: string; startSNo: number; port?: number }): Promise<import('../automation/tabFiller').TabFillResult> =>
     ipcRenderer.invoke('tabfill:start', config),
   stopTabFill: (): void => ipcRenderer.send('tabfill:stop'),
-  dedupeTabs: (port: number): Promise<import('../automation/tabFiller').DedupeResult> =>
-    ipcRenderer.invoke('tabfill:dedupe', port),
+  closeAllTabs: (port: number): Promise<import('../automation/browserManager').CloseAllResult> =>
+    ipcRenderer.invoke('tabs:closeAll', port),
+  dedupeTabs: (port: number, ticketListPath?: string | null): Promise<import('../automation/tabFiller').DedupeResult> =>
+    ipcRenderer.invoke('tabfill:dedupe', port, ticketListPath),
 
   // ── Shell ──────────────────────────────────────────────────────────────────
   openPath: (filePath: string): Promise<void> =>

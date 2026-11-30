@@ -154,7 +154,10 @@ Current package.json version: `1.1.8`
   - Initial working extraction-only build.
 - **v1.1.2**:
   - **Overseas Filipino Workers (OFW)**: Added passenger category recognition for `Overseas Filipino Worker(s)` and `OFW` in body scanner and card expansion.
-  - **Multi-Word Last Name Parsing**: Upgraded `parseLastName` so that Word 1 (after title) is First Name and all remaining words (1, 2, or 3+ words) are captured as the Last Name.
+  - **Multi-Word Last Name Parsing**: Upgraded `parseLastName` so that Word 1 (after title) is First Name and all remaining words (1, 2, or 3+ words) are captured as the Last Name. *(Superseded — see "Junk text & surname-only" below.)*
+- **Junk text & surname-only Last Name** (`cleanNameCell` / `parseLastName` in `saudiaBot.ts`):
+  - Junk removed from Full Name and Last Name: `Add Available` (seen in SV840 27NOV S.No 19), `seat and extras unavailable`, `Extras are unavailable`, any word starting with `unavail`, Travel Insurance/shield/Edit text, and line breaks. Only the last remaining line (the real name) is kept.
+  - The fallback Last Name is the surname only (the last word), keeping particles such as Al, San, Dela, Bin and Van ("San Pedro", "Al Harbi"). Example: `Add Available Mohammed Abdullah Alsuwat` → Full Name `Mohammed Abdullah Alsuwat`, Last Name `Alsuwat`.
   - **No-Edit Mode**: Bypassed `extractPersonalDetails` (passport left blank, no modal opened).
 - **v1.1.3**:
   - **Accidental Edit/Update Click Elimination**: Removed `el.locator('xpath=..').click()` / `xpath=../..` (which hit Edit/Update in header centers) and removed `button.last()`. Chevron locators strictly exclude `:not(:has-text("Edit")):not(:has-text("Update")):not(.edit-ffp)`.

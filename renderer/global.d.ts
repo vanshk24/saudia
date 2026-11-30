@@ -56,11 +56,14 @@ declare global {
         stopped: boolean;
       }>;
       stopTabFill: () => void;
-      dedupeTabs: (port: number) => Promise<{
+      closeAllTabs: (port: number) => Promise<{ closed: number; failed: number; newTabUrl: string }>;
+      dedupeTabs: (port: number, ticketListPath?: string | null) => Promise<{
         totalChecked: number;
         uniquePnrs: number;
         closedCount: number;
         remainingTabs: number;
+        stuckClosed: number;
+        stuckFile: string | null;
       }>;
 
       // Shell

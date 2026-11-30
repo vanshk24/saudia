@@ -14,6 +14,14 @@ export interface FailedTabEntry {
   reason: string;
 }
 
+export interface IncompletePassenger {
+  sNo:      number;
+  tabNum:   number;
+  pnr:      string;
+  fullName: string;
+  missing:  string[];
+}
+
 export interface AutomationSummary {
   totalProcessed:   number;
   successCount:     number;
@@ -22,6 +30,12 @@ export interface AutomationSummary {
   failedPnrs:       string[];
   failedTabEntries: FailedTabEntry[];
   outputPath:       string;
+  emptyTicketCount?:   number;
+  emptyClassCount?:    number;
+  emptyLastNameCount?: number;
+  emptyPnrCount?:      number;
+  emptyFullNameCount?: number;
+  incompletePassengers?: IncompletePassenger[];
 }
 
 type RunState = 'idle' | 'filling' | 'running' | 'paused' | 'done' | 'stopped';
@@ -139,7 +153,7 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
   const handleDedupe = async () => {
     setDeduping(true);
     try {
-      const res = await window.electronAPI.dedupeTabs(appState.port);
+      const res = await window.electronAPI.dedupeTabs(appState.port, appState.ticketListPath);
       setAppState(prev => ({
         ...prev,
         tabCount: res.remainingTabs,
@@ -197,27 +211,7 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
         <div className="logo">✈</div>
         <h1>Doraemon Automation</h1>
         <p className="step-label">Step 3 of 4 — Auto-Fill Tabs &amp; Extract Data</p>
-        <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px', marginTop: '8px', flexWrap: 'wrap' }}>
-          <span className="port-badge" style={{ marginTop: 0 }}>Port {appState.port} • {appState.tabCount} tabs</span>
-          <button
-            className="btn btn-outline"
-            style={{ padding: '4px 12px', fontSize: '12px' }}
-            onClick={handleReconnect}
-            disabled={reconnecting || deduping || runState === 'filling' || runState === 'running'}
-            title="Refresh tab list after opening new tabs in Chrome"
-          >
-            {reconnecting ? '⏳ Reconnecting…' : '🔄 Reconnect Tabs'}
-          </button>
-          <button
-            className="btn btn-outline"
-            style={{ padding: '4px 12px', fontSize: '12px' }}
-            onClick={handleDedupe}
-            disabled={deduping || reconnecting || runState === 'filling' || runState === 'running'}
-            title="Close duplicate loaded booking tabs (keeps 1 tab per unique PNR)"
-          >
-            {deduping ? '⏳ Cleaning…' : '🧹 Close Duplicate Tabs'}
-          </button>
-        </div>
+        <span className="port-badge">Port {appState.port} • {appState.tabCount} tabs</span>
       </div>
 
       {/* Auto-Fill Control Card */}
@@ -358,6 +352,22 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
           ← Back
         </button>
         <div className="control-group">
+          <button
+            className="btn btn-outline"
+            onClick={handleReconnect}
+            disabled={reconnecting || deduping || runState === 'filling' || runState === 'running' || runState === 'paused'}
+            title="Refresh tab list after opening new tabs in Chrome"
+          >
+            {reconnecting ? '⏳ Reconnecting…' : '🔄 Reconnect'}
+          </button>
+          <button
+            className="btn btn-outline"
+            onClick={handleDedupe}
+            disabled={deduping || reconnecting || runState === 'filling' || runState === 'running' || runState === 'paused'}
+            title="Close duplicate booking tabs (1 per PNR) and stuck Manage tabs showing a Saudia error (saved to a 'Could not open' list first)"
+          >
+            {deduping ? '⏳ Cleaning…' : '🧹 Close Duplicate Tabs'}
+          </button>
           {runState === 'idle' && (
             <button className="btn btn-primary" onClick={handleStartExtraction}>
               ▶ Start Extraction Automation

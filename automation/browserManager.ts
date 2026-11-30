@@ -222,3 +222,77 @@ export async function disconnect(): Promise<void> {
   _context = null;
   _tabs    = [];
 }
+
+// ── Close all tabs → one fresh tab ────────────────────────────────────────────
+
+/** Raw HTTP call to Chrome's debug endpoint (returns body text). */
+function cdpHttp(method: 'GET' | 'PUT', port: number, path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: '127.0.0.1', port, path, method, timeout: 10_000 },
+      (res) => {
+        let data = '';
+        res.on('data', (c: string) => (data += c));
+        res.on('end', () => resolve(data));
+      }
+    );
+    req.on('timeout', () => { req.destroy(); reject(new Error(`Cannot reach Chrome on port ${port}`)); });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+export interface CloseAllResult {
+  closed: number;
+  failed: number;
+  newTabUrl: string;
+}
+
+/**
+ * Starts a clean run on the given port: opens ONE blank new tab first,
+ * then closes every other tab. Chrome itself stays open (it always keeps
+ * the new tab), so the debug port keeps working.
+ */
+export async function closeAllTabsAndOpenFresh(
+  port: number,
+  log: (msg: string) => void,
+  newTabUrl = 'chrome://newtab/'
+): Promise<CloseAllResult> {
+  const list = JSON.parse(await cdpHttp('GET', port, '/json/list')) as Array<{ id: string; type: string; url: string }>;
+  const oldPages = list.filter(t => t.type === 'page');
+  log(`──────────────────────────────────────────`);
+  log(`🧽 Close All Tabs on port ${port}: ${oldPages.length} tab(s) open`);
+
+  // 1. Open the fresh tab FIRST so Chrome never ends up with zero tabs
+  let fresh: { id?: string } = {};
+  try {
+    fresh = JSON.parse(await cdpHttp('PUT', port, `/json/new?${newTabUrl}`));
+  } catch {
+    // Older Chrome builds only accept GET for /json/new
+    fresh = JSON.parse(await cdpHttp('GET', port, `/json/new?${newTabUrl}`));
+  }
+  if (!fresh.id) throw new Error('Could not open a new tab — no tabs were closed');
+  log(`   ➕ Opened new tab: ${newTabUrl}`);
+
+  // 2. Close every old tab
+  let closed = 0;
+  let failed = 0;
+  for (const t of oldPages) {
+    if (t.id === fresh.id) continue;
+    try {
+      await cdpHttp('GET', port, `/json/close/${t.id}`);
+      closed++;
+    } catch {
+      failed++;
+    }
+  }
+
+  // 3. Drop the stale Playwright connection so the next Reconnect sees the new state
+  // (references only — never _browser.close(), that kills Chrome)
+  _browser = null;
+  _context = null;
+  _tabs = [];
+
+  log(`✅ Closed ${closed} tab(s)${failed ? ` | ${failed} could not be closed` : ''} | 1 fresh tab open — ready for a new run`);
+  return { closed, failed, newTabUrl };
+}
