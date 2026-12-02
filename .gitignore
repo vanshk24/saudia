@@ -4,3 +4,4 @@ release/
 browser-profile/
 output/
 *.log
+release-*/

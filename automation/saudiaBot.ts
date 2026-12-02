@@ -1038,6 +1038,11 @@ async function getPassengerNamesFromBody(page: Page, log: LogFn): Promise<string
   }
 }
 
+/** New Saudia layout: one passenger card (no accordion). */
+const NEW_LAYOUT_CARD_SEL = '.summary-card:has(.conform-passenger-info)';
+/** New layout's "E-ticket · View" link (aria-label="View <name> e-ticket"). */
+const NEW_LAYOUT_ETICKET_SEL = 'a[role="button"][aria-label^="View" i][aria-label$="e-ticket" i]';
+
 async function extractAllPassengers(
   page:       Page,
   pnr:        string,
@@ -1054,9 +1059,28 @@ async function extractAllPassengers(
   // backfills the rest. `effectivePnr` is updated the moment we find it.
   let effectivePnr = pnr;
 
+  // ── Detect layout ─────────────────────────────────────────────────────────────
+  // Method 1 (old): collapsed accordion cards → expand → "View E-ticket & receipts".
+  // Method 2 (new): passenger cards on the right with "Edit" + "E-ticket · View"
+  //   shown directly; NOTHING needs expanding (and "View details" must not be clicked).
+  const newCards = page.locator(NEW_LAYOUT_CARD_SEL);
+  const newCardCount = await newCards.count().catch(() => 0);
+  const isNewLayout = newCardCount > 0;
+
   // ── Count passengers ──────────────────────────────────────────────────────────
-  // Primary: body-text name scan (reliable, unaffected by DOM state)
-  const names = await getPassengerNamesFromBody(page, log);
+  let names: string[];
+  if (isNewLayout) {
+    log(`   Layout: NEW (passenger cards on the right) — using Method 2, no expanding (${newCardCount} card(s))`);
+    names = [];
+    for (let k = 0; k < newCardCount; k++) {
+      const raw = await newCards.nth(k).locator('.passenger-name h3').first().innerText({ timeout: 1500 }).catch(() => '');
+      names.push(cleanNameCell(raw.trim()));
+    }
+  } else {
+    log('   Layout: OLD (expandable cards) — using Method 1');
+    // Primary: body-text name scan (reliable, unaffected by DOM state)
+    names = await getPassengerNamesFromBody(page, log);
+  }
   let count   = names.length;
 
   // Fallback: expand-button count
@@ -1092,6 +1116,12 @@ async function extractAllPassengers(
       // ── PRE-CHECK: close any stale modal from previous passenger ──────────
       await closeAnyOpenModal(page, log);
 
+      let card: Locator;
+      if (isNewLayout) {
+        // ── METHOD 2: card is already fully shown — no clicking to open ─────
+        card = newCards.nth(i);
+        await card.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+      } else {
       // ── STEP A: Open this passenger's card ─────────────────────────────────
       if (name) {
         await clickPassengerCardOpen(page, name, log);
@@ -1100,13 +1130,13 @@ async function extractAllPassengers(
       }
 
       // ── STEP B: Get card root scoped to this passenger ─────────────────────
-      let card: Locator;
       if (name) {
         card = await getCardByPassengerName(page, name, log);
       } else {
         const btns = await findExpandButtons(page, log);
         const anchor = btns[i] ?? btns[0];
         card = await getPassengerCardRoot(anchor, log);
+      }
       }
 
       // Diagnostic: log first 400 chars of card text so we can verify boundary
@@ -1118,14 +1148,17 @@ async function extractAllPassengers(
       // ── STEP B2: Ensure card is expanded to reveal e-ticket section ────────
       // Name click (Step A) opens the card on Saudia. If "View E-ticket & receipts"
       // is already visible, do NOT click anything to avoid toggling it shut!
-      const eLink = card.getByText('View E-ticket & receipts').first();
-      const alreadyOpen = await eLink.isVisible({ timeout: 250 }).catch(() => false);
-      if (!alreadyOpen) {
-        await ensureCardExpanded(page, card, name, i, log);
+      if (!isNewLayout) {
+        const eLink = card.getByText('View E-ticket & receipts').first();
+        const alreadyOpen = await eLink.isVisible({ timeout: 250 }).catch(() => false);
+        if (!alreadyOpen) {
+          await ensureCardExpanded(page, card, name, i, log);
+        }
       }
 
       // ── STEP C: Extract all data ────────────────────────────────────────────
-      let fullName      = await extractFullName(card, log);
+      let fullName      = isNewLayout ? name : await extractFullName(card, log);
+      if (isNewLayout) log(`   Name: ${fullName}`);
 
       // Verify extracted name matches body-scan name — card may be too broad
       if (fullName && name) {
@@ -1599,7 +1632,7 @@ async function extractPersonalDetails(
       '.error-missing button:not(.edit-ffp), ' +
       '.personal-details button:not(.edit-ffp):not([aria-label*="alfursan" i]):not([aria-label*="frequent" i]), ' +
       'button:has-text("Update"):not(.edit-ffp)'
-    ).first();
+    ).locator('visible=true').first();
     const hasEdit = await editBtn.isVisible({ timeout: 250 }).catch(() => false);
 
     if (!hasEdit) {
@@ -1720,7 +1753,7 @@ async function extractEticket(
     let eticketLink: Locator | null = null;
 
     try {
-      const cardBtn = card.locator('button.passenger-view-etickets, button:has-text("View E-ticket & receipts")').first();
+      const cardBtn = card.locator(`button.passenger-view-etickets, button:has-text("View E-ticket & receipts"), ${NEW_LAYOUT_ETICKET_SEL}`).locator('visible=true').first();
       if (await cardBtn.isVisible({ timeout: 300 }).catch(() => false)) {
         eticketLink = cardBtn;
         log('   E-ticket link found within card');
@@ -1731,7 +1764,8 @@ async function extractEticket(
     // click can fail on some cards). Re-expand this passenger's card by clicking
     // the name / chevron, then retry within this card ONLY (never page-level,
     // which would steal another passenger's ticket!).
-    if (!eticketLink) {
+    const cardIsNewLayout = (await card.locator('.conform-passenger-info').count().catch(() => 0)) > 0;
+    if (!eticketLink && !cardIsNewLayout) {
       log('   ↻ E-ticket link not visible — re-expanding card and retrying');
       await ensureCardExpanded(page, card, passengerName, passengerIndex, log);
       await delay(200);
@@ -1755,7 +1789,7 @@ async function extractEticket(
     }
 
     await eticketLink.click();
-    log('   Clicked "View E-ticket & receipts"');
+    log(cardIsNewLayout ? '   Clicked "E-ticket · View" (new layout)' : '   Clicked "View E-ticket & receipts"');
     await delay(150);
 
     // ── Failsafe: did clicking e-ticket navigate to login page? ──────────
@@ -1793,6 +1827,19 @@ async function extractEticket(
       }
     } catch { /* not a login modal — continue */ }
 
+    // New layout: "E-ticket · View" opens the e-ticket itself (no outer receipts modal).
+    let directEticket = false;
+    if (cardIsNewLayout) {
+      directEticket = await page
+        .locator('[role="dialog"]:has(app-jss-eticket-mmb), [role="dialog"]:has-text("E-ticket number")')
+        .last()
+        .waitFor({ state: 'visible', timeout: 5000 })
+        .then(() => true)
+        .catch(() => false);
+      if (directEticket) log('   E-ticket opened directly (new layout) — skipping "View E-ticket" step');
+    }
+
+    if (!directEticket) {
     // Step 5: Click "View E-ticket" in the outer modal (NOT "View receipt")
     let viewEticketBtn: Locator | null = null;
     const viewSelectors = [
@@ -1822,6 +1869,7 @@ async function extractEticket(
     await viewEticketBtn.click();
     log('   Clicked "View E-ticket"');
     await delay(150);
+    }
 
     // ── Detect modal variant ──────────────────────────────────────────────────
     //
@@ -1901,9 +1949,11 @@ async function extractEticket(
       await closeTopModal(page, log);
       await delay(75);
 
-      // Close outer "View E-ticket & receipts" modal
-      await closeTopModal(page, log);
-      await delay(75);
+      // Close outer "View E-ticket & receipts" modal (old layout only — new layout has no outer modal)
+      if (!directEticket) {
+        await closeTopModal(page, log);
+        await delay(75);
+      }
 
     } else {
       // ── Variant A: content displayed directly in modal ────────────────────
@@ -1977,9 +2027,11 @@ async function extractEticket(
       await closeTopModal(page, log);
       await delay(75);
 
-      // Close outer "View E-ticket & receipts" modal
-      await closeTopModal(page, log);
-      await delay(75);
+      // Close outer "View E-ticket & receipts" modal (old layout only — new layout has no outer modal)
+      if (!directEticket) {
+        await closeTopModal(page, log);
+        await delay(75);
+      }
     }
 
   } catch (err) {

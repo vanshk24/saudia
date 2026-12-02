@@ -12,6 +12,43 @@ const Screen4: React.FC<Props> = ({ appState, onNewRun }) => {
 
   const [closingAll, setClosingAll] = useState(false);
   const [closeMsg, setCloseMsg] = useState<string | null>(null);
+  const [clearingData, setClearingData] = useState(false);
+
+  const handleClearData = async () => {
+    const ok = window.confirm(
+      `Clear ALL cookies, site data and cache in Chrome on port ${appState.port}?
+
+` +
+      `• Tabs stay open and Chrome stays open.
+` +
+      `• Saudia will treat you as a new visitor (fresh session).
+` +
+      `• If you reload an already-loaded booking tab, you will need to enter the ticket again.
+
+` +
+      `Best used BEFORE opening the next batch of tabs.`
+    );
+    if (!ok) return;
+    setClearingData(true);
+    setCloseMsg(null);
+    try {
+      const res = await window.electronAPI.clearBrowserData(appState.port);
+      const parts = [
+        res.cookiesCleared ? 'cookies' : null,
+        res.cacheCleared ? 'cache' : null,
+        res.originsCleared.length ? 'site data' : null,
+      ].filter(Boolean).join(', ');
+      setCloseMsg(
+        res.errors.length && !parts
+          ? `❌ Could not clear: ${res.errors.join(' | ')}`
+          : `✅ Cleared ${parts} on port ${appState.port} — fresh Saudia session.${res.errors.length ? ` (Some items skipped: ${res.errors.join(' | ')})` : ''}`
+      );
+    } catch (err) {
+      setCloseMsg(`❌ Clear cookies failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setClearingData(false);
+    }
+  };
 
   const handleCloseAll = async () => {
     const ok = window.confirm(
@@ -174,10 +211,18 @@ const Screen4: React.FC<Props> = ({ appState, onNewRun }) => {
           <button
             className="btn btn-outline"
             onClick={handleCloseAll}
-            disabled={closingAll}
+            disabled={closingAll || clearingData}
             title="Close every tab in Chrome on this port and open one blank new tab"
           >
             {closingAll ? '⏳ Closing…' : '🧽 Close All Tabs'}
+          </button>
+          <button
+            className="btn btn-outline"
+            onClick={handleClearData}
+            disabled={clearingData || closingAll}
+            title="Clear all cookies, site data and cache in the automation Chrome so Saudia sees a fresh visitor. Tabs stay open."
+          >
+            {clearingData ? '⏳ Clearing…' : '🍪 Clear Cookies & Cache'}
           </button>
           <button className="btn btn-primary" onClick={onNewRun}>
             ↺ Start New Run

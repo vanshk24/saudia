@@ -50,7 +50,6 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
   const [lastBatchMessage, setLastBatchMessage] = useState<string | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
   const [deduping, setDeduping] = useState(false);
-  const [clearingData, setClearingData] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
   const logsRef = useRef<string[]>([]);
   const logEndRef = useRef<HTMLDivElement>(null);
@@ -169,32 +168,6 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
       logUi(`❌ Dedupe error: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setDeduping(false);
-    }
-  };
-
-  const handleClearData = async () => {
-    const ok = window.confirm(
-      `Clear ALL cookies, site data and cache in Chrome on port ${appState.port}?
-
-` +
-      `• Tabs stay open and Chrome stays open.
-` +
-      `• Saudia will treat you as a new visitor (fresh session).
-` +
-      `• Booking pages that are already loaded keep showing their data, but if you reload one, ` +
-      `you will need to enter the ticket again.
-
-` +
-      `Best used BEFORE opening a new batch of tabs.`
-    );
-    if (!ok) return;
-    setClearingData(true);
-    try {
-      await window.electronAPI.clearBrowserData(appState.port);
-    } catch (err) {
-      logUi(`❌ Clear cookies error: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setClearingData(false);
     }
   };
 
@@ -393,7 +366,7 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
           <button
             className="btn btn-outline"
             onClick={handleReconnect}
-            disabled={reconnecting || deduping || clearingData || runState === 'filling' || runState === 'running' || runState === 'paused'}
+            disabled={reconnecting || deduping || runState === 'filling' || runState === 'running' || runState === 'paused'}
             title="Refresh tab list after opening new tabs in Chrome"
           >
             {reconnecting ? '⏳ Reconnecting…' : '🔄 Reconnect'}
@@ -401,18 +374,10 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
           <button
             className="btn btn-outline"
             onClick={handleDedupe}
-            disabled={deduping || reconnecting || clearingData || runState === 'filling' || runState === 'running' || runState === 'paused'}
+            disabled={deduping || reconnecting || runState === 'filling' || runState === 'running' || runState === 'paused'}
             title="Close duplicate booking tabs (1 per PNR) and stuck Manage tabs showing a Saudia error (saved to a 'Could not open' list first)"
           >
             {deduping ? '⏳ Cleaning…' : '🧹 Close Duplicate Tabs'}
-          </button>
-          <button
-            className="btn btn-outline"
-            onClick={handleClearData}
-            disabled={clearingData || deduping || reconnecting || runState === 'filling' || runState === 'running' || runState === 'paused'}
-            title="Clear all cookies, site data and cache in the automation Chrome so Saudia sees a fresh visitor. Tabs stay open."
-          >
-            {clearingData ? '⏳ Clearing…' : '🍪 Clear Cookies & Cache'}
           </button>
           <button
             className="btn btn-outline"
