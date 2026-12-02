@@ -4,6 +4,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { connectToBrowser, getSaudiaPages } from './browserManager';
+import { withTimeout, TimeoutError } from './cdpRaw';
+import { fileLog } from './fileLog';
+
+/** Max time to wait for any single in-page check before treating the tab as unresponsive. */
+const TAB_CHECK_TIMEOUT_MS = 10_000;
+/** Max time for one click on a form field (was 3s — too short for tabs waking from background). */
+const CLICK_TIMEOUT_MS = 10_000;
 import { readTicketList, TicketListEntry, normalizeTicketNumber } from './readTicketList';
 
 export interface TabFillResult {
@@ -51,7 +58,7 @@ function isLoadedBookingPage(url: string): boolean {
  * Checks if a tab is sitting on the homepage or Manage form with an EMPTY ticket input.
  * Uses fast targetId & URL checks first (0ms) before touching Playwright evaluate.
  */
-async function classifyTab(page: Page, knownUrl?: string, targetId?: string): Promise<'eligible' | 'already-filled' | 'not-applicable'> {
+async function classifyTab(page: Page, knownUrl?: string, targetId?: string): Promise<'eligible' | 'already-filled' | 'not-applicable' | 'unresponsive'> {
   try {
     if (targetId && _filledTargetIds.has(targetId)) {
       return 'already-filled';
@@ -64,10 +71,16 @@ async function classifyTab(page: Page, knownUrl?: string, targetId?: string): Pr
     const liveUrl = page.url();
     if (liveUrl && isLoadedBookingPage(liveUrl)) return 'not-applicable';
 
-    const existingVal = await page.evaluate(() => {
-      const t = document.querySelector('input[formcontrolname="eticketnum"]') as HTMLInputElement | null;
-      return t ? t.value.trim() : '';
-    }).catch(() => '');
+    let existingVal = '';
+    try {
+      existingVal = await withTimeout(page.evaluate(() => {
+        const t = document.querySelector('input[formcontrolname="eticketnum"]') as HTMLInputElement | null;
+        return t ? t.value.trim() : '';
+      }), TAB_CHECK_TIMEOUT_MS, 'Tab check');
+    } catch (e) {
+      if (e instanceof TimeoutError) return 'unresponsive';
+      existingVal = '';   // other errors (e.g. mid-navigation): treat as empty, as before
+    }
 
     if (existingVal.length > 0) {
       if (targetId) _filledTargetIds.add(targetId);
@@ -90,7 +103,7 @@ async function openManageTab(page: Page): Promise<boolean> {
     return true;
   }
 
-  const clickedManage = await page.evaluate(() => {
+  const clickedManage = await withTimeout(page.evaluate(() => {
     const el =
       document.getElementById('mat-tab-group-SaudiaWebApp0-label-1') ||
       Array.from(document.querySelectorAll('[role="tab"], [id*="-label-1"]')).find(
@@ -101,7 +114,7 @@ async function openManageTab(page: Page): Promise<boolean> {
       return true;
     }
     return false;
-  }).catch(() => false);
+  }), TAB_CHECK_TIMEOUT_MS, 'Click Manage').catch(() => false);
 
   if (!clickedManage) {
     return false;
@@ -121,17 +134,17 @@ async function openManageTab(page: Page): Promise<boolean> {
  */
 async function fillInputField(page: Page, selector: string, value: string): Promise<boolean> {
   const input = page.locator(selector).first();
-  if (!(await input.isVisible({ timeout: 3000 }).catch(() => false))) {
+  if (!(await input.waitFor({ state: 'visible', timeout: 5000 }).then(() => true).catch(() => false))) {
     return false;
   }
 
-  await input.click({ force: true, timeout: 3000 });
-  await input.fill('');
-  await input.pressSequentially(value, { delay: 25 });
-  await input.evaluate((el: HTMLInputElement) => {
+  await input.click({ force: true, timeout: CLICK_TIMEOUT_MS });
+  await input.fill('', { timeout: CLICK_TIMEOUT_MS });
+  await input.pressSequentially(value, { delay: 25, timeout: 30_000 });
+  await withTimeout(input.evaluate((el: HTMLInputElement) => {
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
-  }).catch(() => {});
+  }), TAB_CHECK_TIMEOUT_MS, 'Field events').catch(() => {});
 
   return true;
 }
@@ -186,10 +199,12 @@ export async function fillOpenTabs(
     };
   }
 
-  const allPages = await getSaudiaPages();
+  const allPages = await getSaudiaPages(log);
   const eligibleTabs: { page: Page; tabNum: number; targetId?: string }[] = [];
   let alreadyFilledTabs = 0;
+  const unresponsiveTabs: number[] = [];
 
+  fileLog(`   [autofill] classifying ${allPages.length} tab(s)…`);
   for (let i = 0; i < allPages.length; i++) {
     const { page: p, url, targetId } = allPages[i];
     const status = await classifyTab(p, url, targetId);
@@ -197,7 +212,13 @@ export async function fillOpenTabs(
       eligibleTabs.push({ page: p, tabNum: i + 1, targetId });
     } else if (status === 'already-filled') {
       alreadyFilledTabs++;
+    } else if (status === 'unresponsive') {
+      unresponsiveTabs.push(i + 1);
+      fileLog(`   [autofill] Tab ${i + 1} did not respond within ${TAB_CHECK_TIMEOUT_MS / 1000}s — skipped (${url})`);
     }
+  }
+  if (unresponsiveTabs.length) {
+    log(`⚠️ ${unresponsiveTabs.length} tab(s) did not respond and were skipped: Tab ${unresponsiveTabs.join(', ')}`);
   }
 
   log(`──────────────────────────────────────────`);
@@ -255,30 +276,52 @@ export async function fillOpenTabs(
       currentPnr: `S.No ${entry.sNo} — ${entry.lastName}`,
     });
 
-    try {
-      const opened = await openManageTab(page);
-      if (!opened) {
-        log(`⚠️ [Tab ${tabNum}] Could not open Manage form — skipping tab (S.No ${entry.sNo} remains unused)`);
-        // Step cursor back so this valid ticket isn't lost
-        cursor--;
-        continue;
+    // Up to 2 attempts per tab — a tab just woken from the background is often
+    // too slow on the first try.
+    const MAX_ATTEMPTS = 2;
+    let outcome: 'filled' | 'no-manage' | 'type-failed' | 'error' = 'error';
+    let lastError = '';
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      try {
+        fileLog(`   [autofill] Tab ${tabNum} attempt ${attempt}: S.No ${entry.sNo}`);
+        const opened = await openManageTab(page);
+        if (!opened) {
+          outcome = 'no-manage';
+        } else {
+          const tktOk = await fillInputField(page, 'input[formcontrolname="eticketnum"]', entry.ticketNo);
+          const lnOk = tktOk && await fillInputField(page, 'input[formcontrolname="lastName"]', entry.lastName);
+          outcome = tktOk && lnOk ? 'filled' : 'type-failed';
+        }
+      } catch (err) {
+        outcome = 'error';
+        // Keep the first line only — Playwright's multi-line call log goes to the log file
+        const full = err instanceof Error ? err.message : String(err);
+        lastError = full.split('\n')[0];
+        fileLog(`   [autofill] Tab ${tabNum} attempt ${attempt} error: ${full}`);
       }
-
-      const tktOk = await fillInputField(page, 'input[formcontrolname="eticketnum"]', entry.ticketNo);
-      const lnOk = await fillInputField(page, 'input[formcontrolname="lastName"]', entry.lastName);
-
-      if (tktOk && lnOk) {
-        filledCount++;
-        lastFilledSNo = entry.sNo;
-        if (targetId) _filledTargetIds.add(targetId);
-        log(`✅ [Tab ${tabNum}] S.No ${entry.sNo} | Tkt: ${entry.ticketNo} | Name: ${entry.lastName} — Filled`);
-      } else {
-        log(`⚠️ [Tab ${tabNum}] Failed to type into inputs — S.No ${entry.sNo} remains unused`);
-        cursor--;
+      if (outcome === 'filled') break;
+      if (attempt < MAX_ATTEMPTS) {
+        log(`   🔁 [Tab ${tabNum}] Attempt ${attempt} failed (${outcome === 'error' ? lastError : outcome}) — retrying once…`);
+        await page.bringToFront().catch(() => {});
+        await new Promise(r => setTimeout(r, 1500));
       }
-    } catch (err) {
-      log(`❌ [Tab ${tabNum}] Error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    if (outcome === 'filled') {
+      filledCount++;
+      lastFilledSNo = entry.sNo;
+      if (targetId) _filledTargetIds.add(targetId);
+      log(`✅ [Tab ${tabNum}] S.No ${entry.sNo} | Tkt: ${entry.ticketNo} | Name: ${entry.lastName} — Filled`);
+    } else {
+      // Step cursor back so this valid ticket goes to the next tab (never lost)
       cursor--;
+      if (outcome === 'no-manage') {
+        log(`⚠️ [Tab ${tabNum}] Could not open Manage form — skipping tab (S.No ${entry.sNo} moves to the next tab)`);
+      } else if (outcome === 'type-failed') {
+        log(`⚠️ [Tab ${tabNum}] Failed to type into inputs — S.No ${entry.sNo} moves to the next tab`);
+      } else {
+        log(`❌ [Tab ${tabNum}] Error after ${MAX_ATTEMPTS} tries: ${lastError} — S.No ${entry.sNo} moves to the next tab`);
+      }
     }
   }
 
@@ -343,7 +386,7 @@ interface StuckTab {
 
 /** Reads the Manage form on a tab. Returns null if the tab is not a stuck Manage form with a known error. */
 async function readStuckTab(page: Page): Promise<{ value: string; lastName: string; error: string } | null> {
-  const info = await page.evaluate(() => {
+  const info = await withTimeout(page.evaluate(() => {
     const tk = document.querySelector('input[formcontrolname="eticketnum"]') as HTMLInputElement | null;
     const ln = document.querySelector('input[formcontrolname="lastName"]') as HTMLInputElement | null;
     return {
@@ -351,7 +394,10 @@ async function readStuckTab(page: Page): Promise<{ value: string; lastName: stri
       lastName: ln ? ln.value.trim() : '',
       body: (document.body?.innerText || '').slice(0, 6000),
     };
-  }).catch(() => null);
+  }), TAB_CHECK_TIMEOUT_MS, 'Stuck-tab check').catch((e) => {
+    if (e instanceof TimeoutError) fileLog(`   [clean] tab did not respond to stuck check — skipped (${page.url()})`);
+    return null;
+  });
   if (!info || !info.value) return null;
 
   for (const re of STUCK_ERROR_PATTERNS) {
@@ -398,7 +444,7 @@ async function saveStuckReport(stuck: StuckTab[], folder: string): Promise<strin
  */
 export async function closeDuplicatePnrTabs(port: number, log: LogFn, ticketListPath?: string | null): Promise<DedupeResult> {
   await connectToBrowser(port);
-  const allPages = await getSaudiaPages();
+  const allPages = await getSaudiaPages(log);
 
   const seenPnrs = new Map<string, number>();
   let totalChecked = 0;
@@ -446,7 +492,7 @@ export async function closeDuplicatePnrTabs(port: number, log: LogFn, ticketList
       log(`   🚫 Stuck Tab ${info.tabNum}${info.sNo ? ` | S.No ${info.sNo}` : ''} | ${info.value} | ${info.lastName} | "${info.error}"`);
       if (!stuckFile) continue;
       try {
-        await page.close();
+        await withTimeout(page.close(), TAB_CHECK_TIMEOUT_MS, 'Close tab');
         stuckClosed++;
       } catch (err) {
         log(`   ⚠️ Could not close stuck Tab ${info.tabNum}: ${err instanceof Error ? err.message : String(err)}`);
@@ -477,7 +523,7 @@ export async function closeDuplicatePnrTabs(port: number, log: LogFn, ticketList
     //    (never guess from random 6-letter words like "SAUDIA").
     if (!pnr) {
       try {
-        const bodySnippet = await page.evaluate(() => (document.body?.innerText || '').slice(0, 4000));
+        const bodySnippet = await withTimeout(page.evaluate(() => (document.body?.innerText || '').slice(0, 4000)), TAB_CHECK_TIMEOUT_MS, 'Read booking reference');
         const m = bodySnippet.match(/(?:Booking\s*reference|Reservation\s*code|PNR)\s*[:#]?\s*([A-Z0-9]{6})\b/i);
         if (m) {
           pnr = m[1].toUpperCase();
@@ -493,7 +539,7 @@ export async function closeDuplicatePnrTabs(port: number, log: LogFn, ticketList
     if (seenPnrs.has(pnr)) {
       const firstTab = seenPnrs.get(pnr)!;
       try {
-        await page.close();
+        await withTimeout(page.close(), TAB_CHECK_TIMEOUT_MS, 'Close tab');
         closedCount++;
         log(`   🗑 Closed duplicate Tab ${i + 1} (PNR ${pnr} — already open on Tab ${firstTab})`);
       } catch (err) {

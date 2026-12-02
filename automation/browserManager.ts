@@ -1,6 +1,8 @@
 import { chromium } from 'playwright-core';
 import type { Page, Browser, BrowserContext } from 'playwright-core';
 import * as http from 'http';
+import { findFrozenTabs, activateTab, withTimeout } from './cdpRaw';
+import { fileLog } from './fileLog';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -118,9 +120,46 @@ export interface SaudiaPage {
  * always correct even when Playwright's cached URL is empty.
  * Matching uses CDP target IDs (via a temporary CDPSession per page).
  */
-export async function getSaudiaPages(): Promise<SaudiaPage[]> {
+export async function getSaudiaPages(log?: (msg: string) => void): Promise<SaudiaPage[]> {
+  const say = (msg: string) => { if (log) log(msg); else fileLog(msg); };
+  const t0 = Date.now();
+  const secs = () => `${((Date.now() - t0) / 1000).toFixed(1)}s`;
+
+  // ── Health check: find frozen tabs BEFORE Playwright connects ──────────────
+  // Playwright waits for every tab with no per-tab limit, so one frozen tab
+  // would hang the whole run. Checking also wakes up sleeping background tabs.
+  say(`🩺 Checking that all tabs respond…`);
+  const health = await findFrozenTabs(_port);
+  fileLog(`   [health] ${health.checked} tab(s) checked in ${secs()} — frozen: ${health.frozen.length}, slowest: ${health.slowest}ms`);
+  if (health.frozen.length > 0) {
+    await activateTab(_port, health.frozen[0].id).catch(() => {});
+    const list = health.frozen
+      .map((f, i) => `   ${i + 1}) ${f.title || '(no title)'} — ${f.url}`)
+      .join('\n');
+    throw new Error(
+      `${health.frozen.length} frozen tab(s) found — Chrome cannot talk to them, so the run would hang.\n` +
+      `${list}\n` +
+      `👉 The first frozen tab is now shown in Chrome. Close it (choose "Exit page" if Chrome asks), ` +
+      `then click the button again. Repeat until no frozen tabs are left.`
+    );
+  }
+  say(`   ✓ All ${health.checked} tab(s) responded (${secs()})`);
+
   if (!_browser || !_browser.isConnected()) {
-    _browser = await chromium.connectOverCDP(`http://127.0.0.1:${_port}`, { timeout: 180_000 });
+    fileLog(`   [connect] connectOverCDP starting on port ${_port}…`);
+    _browser = await withTimeout(
+      chromium.connectOverCDP(`http://127.0.0.1:${_port}`, { timeout: 120_000 }),
+      150_000,
+      'Connecting to Chrome'
+    ).catch((e) => {
+      throw new Error(
+        `Connecting to Chrome took too long (${e instanceof Error ? e.message : String(e)}). ` +
+        `A tab may have frozen during connect — click the button again to re-check tabs, or restart Doraemon.`
+      );
+    });
+    fileLog(`   [connect] connectOverCDP done (${secs()})`);
+  } else {
+    fileLog(`   [connect] reusing existing connection`);
   }
 
   const contexts = _browser.contexts();
@@ -154,19 +193,25 @@ export async function getSaudiaPages(): Promise<SaudiaPage[]> {
   // Never call page.url() or page.evaluate() here — background tabs can hang.
   const pageTargetId = new Map<Page, string>();
   const result: SaudiaPage[] = [];
+  fileLog(`   [connect] matching ${allPages.length} page(s) to tab IDs…`);
   for (const page of allPages) {
     try {
-      const cdp  = await page.context().newCDPSession(page);
-      const info = await cdp.send('Target.getTargetInfo') as { targetInfo: { targetId: string } };
-      await cdp.detach().catch(() => {});
+      const cdp  = await withTimeout(page.context().newCDPSession(page), 10_000, 'Open tab session');
+      const info = await withTimeout(
+        cdp.send('Target.getTargetInfo') as Promise<{ targetInfo: { targetId: string } }>,
+        10_000,
+        'Read tab ID'
+      );
+      cdp.detach().catch(() => {});
       const targetId = info.targetInfo.targetId;
       if (saudiaTabIds.has(targetId)) {
         const tab = tabById.get(targetId)!;
         pageTargetId.set(page, targetId);
         result.push({ page, url: tab.url, targetId });
       }
-    } catch {
-      // CDPSession failed — last-resort URL check
+    } catch (e) {
+      // CDPSession failed or timed out — last-resort URL check
+      fileLog(`   [connect] tab ID lookup failed (${e instanceof Error ? e.message : String(e)}) — using URL ${page.url()}`);
       const u = page.url();
       if (isSaudiaTabUrl(u)) result.push({ page, url: u });
     }
@@ -201,6 +246,7 @@ export async function getSaudiaPages(): Promise<SaudiaPage[]> {
   console.log('=== RESULT AFTER SORT ===');
   result.forEach((p, i) => console.log(`sorted[${i}]: id=${pageTargetId.get(p.page) ?? 'unknown'} url=${p.url}`));
 
+  fileLog(`   [connect] ${result.length} Saudia tab(s) ready (${secs()})`);
   return result;
 }
 

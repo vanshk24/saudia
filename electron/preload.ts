@@ -54,6 +54,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('tabs:closeAll', port),
   dedupeTabs: (port: number, ticketListPath?: string | null): Promise<import('../automation/tabFiller').DedupeResult> =>
     ipcRenderer.invoke('tabfill:dedupe', port, ticketListPath),
+  clearBrowserData: (port: number): Promise<import('../automation/cdpRaw').ClearDataResult> =>
+    ipcRenderer.invoke('browser:clearData', port),
+
+  // ── Log file ───────────────────────────────────────────────────────────────
+  openLogFile: (): Promise<string | null> => ipcRenderer.invoke('logs:open'),
+  writeLog: (msg: string): void => ipcRenderer.send('log:write', msg),
 
   // ── Shell ──────────────────────────────────────────────────────────────────
   openPath: (filePath: string): Promise<void> =>

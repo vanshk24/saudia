@@ -65,6 +65,14 @@ declare global {
         stuckClosed: number;
         stuckFile: string | null;
       }>;
+      clearBrowserData: (port: number) => Promise<{
+        cookiesCleared: boolean;
+        cacheCleared: boolean;
+        originsCleared: string[];
+        errors: string[];
+      }>;
+      openLogFile: () => Promise<string | null>;
+      writeLog: (msg: string) => void;
 
       // Shell
       openPath: (filePath: string) => Promise<void>;

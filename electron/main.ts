@@ -8,6 +8,8 @@ import { readBookingList } from '../automation/readBookingList';
 import { readTicketList } from '../automation/readTicketList';
 import { detectBrowsers } from './browserDetect';
 import { connectToBrowser, closeAllTabsAndOpenFresh } from '../automation/browserManager';
+import { clearCookiesAndCache } from '../automation/cdpRaw';
+import { initFileLog, fileLog, getLogDir, getLogFilePath } from '../automation/fileLog';
 import {
   runAutomation,
   requestPause,
@@ -46,6 +48,7 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
+  initFileLog(path.join(app.getPath('userData'), 'logs'), app.getVersion());
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -167,7 +170,7 @@ ipcMain.handle(
     bookingListPath?: string | null;
   }) => {
     const send = (channel: string, data?: unknown) => {
-      if (channel === 'automation:log') console.log(String(data));
+      if (channel === 'automation:log') { console.log(String(data)); fileLog(String(data)); }
       if (!event.sender.isDestroyed()) event.sender.send(channel, data);
     };
 
@@ -195,17 +198,23 @@ ipcMain.handle(
   'tabfill:start',
   async (event, config: { ticketListPath: string; startSNo: number; port?: number }) => {
     const send = (channel: string, data?: unknown) => {
-      if (channel === 'automation:log') console.log(String(data));
+      if (channel === 'automation:log') { console.log(String(data)); fileLog(String(data)); }
       if (!event.sender.isDestroyed()) event.sender.send(channel, data);
     };
 
-    return fillOpenTabs(
-      config.ticketListPath,
-      config.startSNo,
-      (msg) => send('automation:log', msg),
-      (progress) => send('automation:progress', progress),
-      config.port
-    );
+    fileLog(`[autofill] Start from S.No ${config.startSNo} on port ${config.port}`);
+    try {
+      return await fillOpenTabs(
+        config.ticketListPath,
+        config.startSNo,
+        (msg) => send('automation:log', msg),
+        (progress) => send('automation:progress', progress),
+        config.port
+      );
+    } catch (err) {
+      fileLog(`❌ Auto-Fill failed: ${err instanceof Error ? err.message : String(err)}`);
+      throw err;
+    }
   }
 );
 
@@ -216,6 +225,7 @@ ipcMain.handle(
   async (event, port: number) => {
     const log = (msg: string) => {
       console.log(msg);
+      fileLog(msg);
       if (!event.sender.isDestroyed()) event.sender.send('automation:log', msg);
     };
     return closeAllTabsAndOpenFresh(port, log);
@@ -226,12 +236,48 @@ ipcMain.handle(
   'tabfill:dedupe',
   async (event, port: number, ticketListPath?: string | null) => {
     const send = (channel: string, data?: unknown) => {
-      if (channel === 'automation:log') console.log(String(data));
+      if (channel === 'automation:log') { console.log(String(data)); fileLog(String(data)); }
       if (!event.sender.isDestroyed()) event.sender.send(channel, data);
     };
-    return closeDuplicatePnrTabs(port, (msg) => send('automation:log', msg), ticketListPath);
+    fileLog(`[clean] Close Duplicate Tabs on port ${port}`);
+    try {
+      return await closeDuplicatePnrTabs(port, (msg) => send('automation:log', msg), ticketListPath);
+    } catch (err) {
+      fileLog(`❌ Cleaning failed: ${err instanceof Error ? err.message : String(err)}`);
+      throw err;
+    }
   }
 );
+
+// ── Clear cookies & cache in the automation Chrome ────────────────────────────
+
+ipcMain.handle(
+  'browser:clearData',
+  async (event, port: number) => {
+    const log = (msg: string) => {
+      console.log(msg);
+      fileLog(msg);
+      if (!event.sender.isDestroyed()) event.sender.send('automation:log', msg);
+    };
+    log(`──────────────────────────────────────────`);
+    log(`🍪 Clearing cookies, site data & cache in Chrome on port ${port}…`);
+    const res = await clearCookiesAndCache(port, log);
+    if (res.errors.length) log(`   ⚠️ Some items could not be cleared: ${res.errors.join(' | ')}`);
+    log(`✅ Done. Reload a Saudia tab (or open new ones) to start with a fresh session.`);
+    return res;
+  }
+);
+
+// ── Log file ──────────────────────────────────────────────────────────────────
+
+ipcMain.handle('logs:open', async () => {
+  const file = getLogFilePath();
+  if (file && fs.existsSync(file)) shell.showItemInFolder(file);
+  else if (getLogDir()) await shell.openPath(getLogDir()!);
+  return file;
+});
+
+ipcMain.on('log:write', (_event, msg: string) => fileLog(`[ui] ${msg}`));
 
 // ── Open a file/folder in the OS default app ──────────────────────────────────
 

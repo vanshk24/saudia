@@ -128,7 +128,7 @@ export async function runAutomation(
   log('🔗 Connecting to browser for automation...');
   let saudiaTabs;
   try {
-    saudiaTabs = await getSaudiaPages();
+    saudiaTabs = await getSaudiaPages(log);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     log(`❌ Browser connection failed: ${msg}`);

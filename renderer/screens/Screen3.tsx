@@ -50,6 +50,7 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
   const [lastBatchMessage, setLastBatchMessage] = useState<string | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
   const [deduping, setDeduping] = useState(false);
+  const [clearingData, setClearingData] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
   const logsRef = useRef<string[]>([]);
   const logEndRef = useRef<HTMLDivElement>(null);
@@ -65,6 +66,12 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
       logsRef.current = next;
       return next;
     });
+
+  /** For messages created on this screen: show them AND write them to the log file. */
+  const logUi = (msg: string) => {
+    addLog(msg);
+    window.electronAPI.writeLog(msg);
+  };
 
   // Subscribe to Electron events when component mounts
   useEffect(() => {
@@ -123,7 +130,7 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
           : `⚠️ No empty Saudia homepage tabs found.`
       );
     } catch (err) {
-      addLog(`❌ Auto-Fill failed: ${err instanceof Error ? err.message : String(err)}`);
+      logUi(`❌ Auto-Fill failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setRunState('idle');
     }
@@ -139,12 +146,12 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
           browserConnected: true,
           tabCount: res.tabCount,
         }));
-        addLog(`🔄 Reconnected on port ${appState.port}: ${res.tabCount} tab(s) detected.`);
+        logUi(`🔄 Reconnected on port ${appState.port}: ${res.tabCount} tab(s) detected.`);
       } else {
-        addLog(`❌ Reconnect failed: ${res.error || 'Could not reach Chrome'}`);
+        logUi(`❌ Reconnect failed: ${res.error || 'Could not reach Chrome'}`);
       }
     } catch (err) {
-      addLog(`❌ Reconnect error: ${err instanceof Error ? err.message : String(err)}`);
+      logUi(`❌ Reconnect error: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setReconnecting(false);
     }
@@ -159,15 +166,46 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
         tabCount: res.remainingTabs,
       }));
     } catch (err) {
-      addLog(`❌ Dedupe error: ${err instanceof Error ? err.message : String(err)}`);
+      logUi(`❌ Dedupe error: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setDeduping(false);
     }
   };
 
+  const handleClearData = async () => {
+    const ok = window.confirm(
+      `Clear ALL cookies, site data and cache in Chrome on port ${appState.port}?
+
+` +
+      `• Tabs stay open and Chrome stays open.
+` +
+      `• Saudia will treat you as a new visitor (fresh session).
+` +
+      `• Booking pages that are already loaded keep showing their data, but if you reload one, ` +
+      `you will need to enter the ticket again.
+
+` +
+      `Best used BEFORE opening a new batch of tabs.`
+    );
+    if (!ok) return;
+    setClearingData(true);
+    try {
+      await window.electronAPI.clearBrowserData(appState.port);
+    } catch (err) {
+      logUi(`❌ Clear cookies error: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setClearingData(false);
+    }
+  };
+
+  const handleOpenLog = async () => {
+    const file = await window.electronAPI.openLogFile().catch(() => null);
+    if (!file) logUi('⚠️ Log file is not available yet.');
+  };
+
   const handleStopFill = () => {
     window.electronAPI.stopTabFill();
-    addLog('🛑 Stop requested for Auto-Fill — finishing current tab…');
+    logUi('🛑 Stop requested for Auto-Fill — finishing current tab…');
   };
 
   const handleStartExtraction = async () => {
@@ -200,7 +238,7 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
   const handleStop = () => {
     setRunState('stopped');
     window.electronAPI.stopAutomation();
-    addLog('🛑 Stop requested — finishing current tab…');
+    logUi('🛑 Stop requested — finishing current tab…');
   };
 
   const percent = total > 0 ? Math.round((current / total) * 100) : 0;
@@ -355,7 +393,7 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
           <button
             className="btn btn-outline"
             onClick={handleReconnect}
-            disabled={reconnecting || deduping || runState === 'filling' || runState === 'running' || runState === 'paused'}
+            disabled={reconnecting || deduping || clearingData || runState === 'filling' || runState === 'running' || runState === 'paused'}
             title="Refresh tab list after opening new tabs in Chrome"
           >
             {reconnecting ? '⏳ Reconnecting…' : '🔄 Reconnect'}
@@ -363,10 +401,25 @@ const Screen3: React.FC<Props> = ({ appState, setAppState, onBack, onDone }) => 
           <button
             className="btn btn-outline"
             onClick={handleDedupe}
-            disabled={deduping || reconnecting || runState === 'filling' || runState === 'running' || runState === 'paused'}
+            disabled={deduping || reconnecting || clearingData || runState === 'filling' || runState === 'running' || runState === 'paused'}
             title="Close duplicate booking tabs (1 per PNR) and stuck Manage tabs showing a Saudia error (saved to a 'Could not open' list first)"
           >
             {deduping ? '⏳ Cleaning…' : '🧹 Close Duplicate Tabs'}
+          </button>
+          <button
+            className="btn btn-outline"
+            onClick={handleClearData}
+            disabled={clearingData || deduping || reconnecting || runState === 'filling' || runState === 'running' || runState === 'paused'}
+            title="Clear all cookies, site data and cache in the automation Chrome so Saudia sees a fresh visitor. Tabs stay open."
+          >
+            {clearingData ? '⏳ Clearing…' : '🍪 Clear Cookies & Cache'}
+          </button>
+          <button
+            className="btn btn-outline"
+            onClick={handleOpenLog}
+            title="Open today's Doraemon log file (shows exactly where a run stopped)"
+          >
+            📝 Log File
           </button>
           {runState === 'idle' && (
             <button className="btn btn-primary" onClick={handleStartExtraction}>
